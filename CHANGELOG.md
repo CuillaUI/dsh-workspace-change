@@ -2,13 +2,14 @@
 display_name: DSH 工作区统一设置插件
 display_name_en: DSH Workspace Change
 description_zh: DSH 工作区插件：按活跃度自动排序（工作区与组内会话）、每工作区会话默认设置（模式/权限/模型+推理力度）、右键菜单直入设置
-description_en: A DSH workspace plugin: activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
+description_en: A DSH workspace plugin — activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
 author: CuillaUI
 homepage: cuillaui.github.io
 ---
 
 # CHANGELOG
 
+2026-12-07 20:20(北京时间) 修复 frontmatter YAML 解析错误（用户报错）：description_en 中半角冒号+空格破坏 YAML 映射，四份 md 冒号改破折号，逐行校验通过
 2026-12-07 20:15(北京时间) GitHub 发布完成：仓库 CuillaUI/dsh-workspace-change（公开）已创建并推送 main 分支（提交 6f49631，12 项文件全部就位，API 验证通过）；本地 .git/config 无凭据残留，token 仅经环境变量传入未落盘
 2026-12-07 20:50(北京时间) GitHub 发布整理：新增 LICENSE（MIT）与 .gitignore；README 重写为发布版（功能清单/安装/使用/配置/架构/离线检查/免责声明）；HANDOFF/PLAN 泛化本机路径（敏感信息清零）；四份 md frontmatter 描述统一；目录清理（_research 空目录不入库）
 2026-12-07 20:35(北京时间) G2+P9 完成：① 菜单图标换真齿轮（8 齿旋转生成 SVG）；② G2 组内会话时间序——sessionTargetOrder + applySessionOrder（insertSessionBefore 持久化，手动模式同样强制时间序），config 增加 sortSessions 开关（默认开），tick 双维度共享防抖，算法测试扩至 11 项全过；③ P9 复审完成（守卫/防抖/收敛/清理链路完整无阻塞，两处文档瑕疵修复），版本 1.0.9 → 1.1.0（待重启生效）

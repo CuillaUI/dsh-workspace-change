@@ -2,7 +2,7 @@
 display_name: DSH 工作区统一设置插件
 display_name_en: DSH Workspace Change
 description_zh: DSH 工作区插件：按活跃度自动排序（工作区与组内会话）、每工作区会话默认设置（模式/权限/模型+推理力度）、右键菜单直入设置
-description_en: A DSH workspace plugin: activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
+description_en: A DSH workspace plugin — activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
 author: CuillaUI
 homepage: cuillaui.github.io
 ---
