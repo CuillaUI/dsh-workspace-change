@@ -1,0 +1,11 @@
+# 依赖与构建产物（本插件零构建，列出以防误操作）
+node_modules/
+*.tgz
+
+# 编辑器与系统杂项
+.DS_Store
+Thumbs.db
+*.swp
+
+# 本地环境覆盖（如有）
+.env

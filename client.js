@@ -1,0 +1,571 @@
+/**
+ * DSH 工作区统一设置插件 · 客户端入口
+ * 职责一（G1）：工作区按"活跃度"自动倒序——排序键 = max(自身创建时间, 区内最新会话活动时间)，
+ *   "工作区旧但会话新"同样升到最上面；触发时机：载入/打开会话期间静默，
+ *   用户开始打字（keydown）解锁，30 秒无输入重新锁定
+ * 职责二（G2）：工作区内会话按 updatedAt 倒序（手动模式下同样强制时间序，insertSessionBefore 持久化）
+ * 职责三（P4/P5）：设置中心——settings.section 设置页 + 右键菜单直入（contextMenus 贡献 +
+ *   contextMenu.icon 图标 + shell.overlay 自绘对话框），每工作区会话默认设置（preset/权限/模型+力度）
+ * 加载形态：DSH 客户端模块（window.__ModuleLoader__），模块契约 = { apply, inject }
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-workspace-change', // 模块标识与插件包名保持一致
+  factory(require) {
+    'use strict'; // 严格模式，禁用隐式全局，捕获拼写错误
+
+    // —— 菜单图标：齿轮 SVG data URI（8 齿绕中心旋转生成，对齐原生菜单项 14px）——
+    const gearTeeth = Array.from({ length: 8 }, (_, i) => // 生成 8 个齿
+      `<rect x="10.85" y="1.6" width="2.3" height="4.6" rx="0.6" transform="rotate(${i * 45} 12 12)"/>` // 顶部齿绕中心 (12,12) 旋转
+    ).join('') // 拼接为齿组字符串
+    const WORKSPACE_CHANGE_ICON_SRC = 'data:image/svg+xml,' + encodeURIComponent( // URL 编码避免特殊字符
+      '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" ' // SVG 外壳
+      + 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' // 描边风格
+      + '<circle cx="12" cy="12" r="6.5"/>' // 齿轮主体环
+      + gearTeeth // 八齿
+      + '<circle cx="12" cy="12" r="2.6"/></svg>') // 中心孔（齿轮特征）
+
+    // —— 常量配置 ——
+    const CONFIG_KEY = 'dsh-workspace-change:config:v1'; // 插件配置的 localStorage 持久化键
+    const DEBOUNCE_MS = 300; // 快照变化后的防抖延迟（毫秒），合并连续抖动
+    const ARM_WINDOW_MS = 30_000; // 输入解锁后的宽限期（毫秒）：期间活动驱动重排，无输入则重新锁定
+    const MAX_ATTEMPTS = 5; // 连续未收敛的最大重试轮次，防止病态数据无限循环
+
+    /**
+     * 读取插件配置；缺失或损坏时回退默认值（排序默认开启）
+     * @returns {{sortWorkspaces: boolean, sortSessions: boolean}} 归一化后的插件配置
+     */
+    function readConfig() {
+      try {
+        const raw = localStorage.getItem(CONFIG_KEY); // 读取原始配置串
+        return { sortWorkspaces: true, sortSessions: true, ...(raw ? JSON.parse(raw) : {}) } // 与默认值合并，解析失败走 catch
+      } catch {
+        return { sortWorkspaces: true, sortSessions: true }; // 配置损坏时按默认配置运行，绝不因配置问题中断插件
+      }
+    }
+
+    /**
+     * 计算目标顺序：按"活跃度"倒序（最新创建 或 最新会话活动 者在前）
+     * 活跃度 = max(工作区 createdAt, 区内所有会话 updatedAt 的最大值)
+     * 同活跃度保持当前相对顺序（稳定排序）
+     * @param {readonly Array<{workspaceId: string, createdAt: string, sessionIds?: readonly string[]}>} items 当前工作区快照行
+     * @param {{byId?: Record<string, {updatedAt: number}>}|undefined} sessions 会话列表快照（byId 含每会话最后活动时间）
+     * @returns {string[]} 目标 workspaceId 序列
+     */
+    function targetOrder(items, sessions) {
+      return items
+        .map((item, index) => {
+          let rank = Date.parse(item.createdAt); // 基准活跃度 = 自身创建时间（无会话时的兜底）
+          for (const id of item.sessionIds ?? []) { // 遍历该工作区挂载的会话
+            const summary = sessions?.byId?.[id]; // 取会话摘要
+            if (summary !== undefined && Number.isFinite(summary.updatedAt)) {
+              rank = Math.max(rank, summary.updatedAt); // 区内有更新的会话则抬升该区活跃度
+            }
+          }
+          return { id: item.workspaceId, rank, index }; // 抽出排序键与原始位次
+        })
+        .sort((a, b) => (b.rank - a.rank) || (a.index - b.index)) // 活跃度降序；同分按原位次保持稳定
+        .map((entry) => entry.id); // 只输出 id 序列
+    }
+
+    /**
+     * 把当前顺序纠正为目标顺序（逆序归位法）
+     * 原理：从目标尾部往前，逐个把 T[i] 移到 T[i+1] 之前；全部归位后 T[0] 自然落在最前
+     * @param {{insertBefore: (id: string, before?: string) => Promise<void>}} workspaces 工作区服务
+     * @param {readonly string[]} order 目标 id 序列
+     * @returns {Promise<void>} 全部移动完成后 resolve
+     */
+    async function applyOrder(workspaces, order) {
+      for (let i = order.length - 1; i >= 1; i -= 1) { // 从倒数第一位有效位逆序遍历到第二位
+        await workspaces.insertBefore(order[i], order[i + 1]); // 移到后继之前；末位无后继则追加到列表尾部
+      }
+    }
+
+    /**
+     * 计算工作区内会话的目标顺序：按 updatedAt 倒序（最新活动在前）
+     * 无摘要的会话按 -Infinity 兜底沉底，保持当前相对顺序（稳定排序）
+     * @param {readonly string[]} sessionIds 工作区挂载的会话 id 序列
+     * @param {{byId?: Record<string, {updatedAt: number}>}|undefined} sessions 会话列表快照
+     * @returns {string[]} 目标会话 id 序列
+     */
+    function sessionTargetOrder(sessionIds, sessions) {
+      return sessionIds
+        .map((id, index) => ({ id, rank: sessions?.byId?.[id]?.updatedAt ?? -Infinity, index })) // 抽出排序键与原始位次
+        .sort((a, b) => (b.rank - a.rank) || (a.index - b.index)) // 活动时间降序；同分按原位次保持稳定
+        .map((entry) => entry.id); // 只输出 id 序列
+    }
+
+    /**
+     * 把工作区内会话顺序纠正为目标顺序（逆序归位法，同工作区排序）
+     * @param {{insertSessionBefore: (workspaceId: string, sessionId: string, before?: string) => Promise<unknown>}} workspaces 工作区服务
+     * @param {string} workspaceId 目标工作区
+     * @param {readonly string[]} order 目标会话 id 序列
+     * @returns {Promise<void>} 全部移动完成后 resolve
+     */
+    async function applySessionOrder(workspaces, workspaceId, order) {
+      for (let i = order.length - 1; i >= 1; i -= 1) { // 从倒数第一位有效位逆序遍历到第二位
+        await workspaces.insertSessionBefore(workspaceId, order[i], order[i + 1]); // 移到后继之前；末位无后继则追加到组内尾部
+      }
+    }
+
+    // —— 运行期状态 ——
+    let timer = 0; // 防抖定时器句柄
+    let running = false; // 纠正进行中标志，防止快照回调重入
+    let attempts = 0; // 连续未收敛轮次计数，收敛或快照刷新后归零
+    let inputArmed = false; // 解锁标志：用户已开始输入，允许活动驱动重排
+    let armTimer = 0; // 解锁宽限定时器句柄（无输入到期后重新锁定）
+    let keydownListener = null; // document 级键盘监听器句柄（卸载时移除）
+
+    /**
+     * 校验并纠正一次工作区顺序（防抖后的唯一执行入口）
+     * @param {object} ctx 插件上下文（含 workspaces / sessions 服务）
+     * @returns {Promise<void>} 本轮处理完成
+     */
+    async function tick(ctx) {
+      if (running) return; // 已有纠正在执行，跳过本轮（执行完会再校验）
+      const config = readConfig(); // 一次读取两个开关
+      const snapshot = ctx.workspaces.list.getSnapshot(); // 读取当前工作区快照
+      const items = (snapshot && snapshot.items) || []; // 快照缺容错为空数组
+      if (items.length < 2 && !config.sortSessions) return; // 无需干预时零开销退出
+      const sessions = ctx.sessions.list.getSnapshot(); // 会话列表快照（含各会话 updatedAt）
+      let changed = false; // 本轮是否有过写操作（决定是否再调度）
+
+      /* —— G1：工作区按活跃度倒序 —— */
+      if (config.sortWorkspaces && items.length >= 2) {
+        const target = targetOrder(items, sessions); // 计算按活跃度倒序的目标序列
+        const current = items.map((item) => item.workspaceId); // 提取当前实际顺序
+        const inOrder = target.every((id, i) => id === current[i]); // 逐位比对判断是否已收敛
+        if (!inOrder && attempts < MAX_ATTEMPTS) {
+          running = true; // 置重入守卫
+          try {
+            await applyOrder(ctx.workspaces, target); // 执行逆序归位移动
+            changed = true // 记本轮有写操作
+          } catch (error) {
+            console.warn('[dsh-workspace-change] 工作区排序纠正失败：', error); // 只告警不抛出，绝不打断宿主
+          } finally {
+            running = false; // 释放重入守卫
+          }
+        }
+      }
+
+      /* —— G2：组内会话按活动时间倒序（手动模式下也强制时间序）—— */
+      if (config.sortSessions) {
+        for (const item of items) { // 逐工作区处理
+          const ids = item.sessionIds ?? []; // 该工作区挂载的会话
+          if (ids.length < 2) continue; // 不足两个会话零开销
+          const target = sessionTargetOrder(ids, sessions); // 目标序：updatedAt 降序
+          const current = [...ids]; // 当前实际顺序（拷贝防改源）
+          const inOrder = target.every((id, i) => id === current[i]); // 逐位比对
+          if (inOrder) continue // 已收敛跳过
+          running = true; // 置重入守卫
+          try {
+            await applySessionOrder(ctx.workspaces, item.workspaceId, target); // 组内逆序归位
+            changed = true // 记本轮有写操作
+          } catch (error) {
+            console.warn('[dsh-workspace-change] 会话排序纠正失败（工作区 ', item.workspaceId, '）：', error); // 只告警
+          } finally {
+            running = false; // 释放重入守卫
+          }
+        }
+      }
+
+      if (inOrderResolved(items, sessions, config)) { // 全部收敛判定
+        attempts = 0; // 已收敛，重置重试计数
+        return; // 零写操作退出
+      }
+      attempts += 1; // 有写操作或未收敛：累计轮次
+      if (attempts >= MAX_ATTEMPTS && !changed) return; // 连续多轮未收敛且本轮无写操作，停表
+      if (changed || attempts < MAX_ATTEMPTS) schedule(ctx); // 再调度一轮校验，直到收敛或触及上限
+    }
+
+    /**
+     * 全部收敛判定（工作区序 + 各组会话序均符合目标）
+     * @param {readonly unknown[]} items 工作区快照行
+     * @param {unknown} sessions 会话快照
+     * @param {{sortWorkspaces: boolean, sortSessions: boolean}} config 插件配置
+     * @returns {boolean} 全部收敛为 true
+     */
+    function inOrderResolved(items, sessions, config) {
+      if (config.sortWorkspaces && items.length >= 2) { // 工作区维度
+        const target = targetOrder(items, sessions) // 目标序
+        const current = items.map((item) => item.workspaceId) // 当前序
+        if (!target.every((id, i) => id === current[i])) return false // 工作区未收敛
+      }
+      if (config.sortSessions) { // 会话维度
+        for (const item of items) { // 逐工作区
+          const ids = item.sessionIds ?? [] // 挂载会话
+          if (ids.length < 2) continue // 不足跳过
+          const target = sessionTargetOrder(ids, sessions) // 目标序
+          if (!target.every((id, i) => id === [...ids][i])) return false // 该组未收敛
+        }
+      }
+      return true // 全部收敛
+    }
+
+    /**
+     * 防抖调度：合并快速连续的触发，只在安静 300ms 后执行一次校验
+     * @param {object} ctx 插件上下文
+     * @returns {void}
+     */
+    function schedule(ctx) {
+      clearTimeout(timer); // 清掉上一次尚未触发的定时器
+      timer = setTimeout(() => { void tick(ctx); }, DEBOUNCE_MS); // 延迟统一执行校验
+    }
+
+    /**
+     * 用户开始输入的处理：解锁活动驱动重排并立即触发一次校验
+     * 载入/打开会话期间列表保持静默，保证用户能稳定选定会话；
+     * 用户开始打字（keydown）说明载入已完成、进入输入状态，此时才允许上升
+     * @param {object} ctx 插件上下文
+     * @returns {void}
+     */
+    function onUserInput(ctx) {
+      inputArmed = true; // 解锁：活动驱动的重排从此刻起生效
+      clearTimeout(armTimer); // 取消上一轮的宽限到期
+      armTimer = setTimeout(() => { inputArmed = false; }, ARM_WINDOW_MS); // 宽限期到期且无输入则重新锁定
+      attempts = 0; // 重置重试计数
+      schedule(ctx); // 立即触发一次校验，把载入期间积累的活动一次性结算
+    }
+
+    /**
+     * 右键菜单触发的设置对话框（shell.overlay 自绘，复用编辑表单）
+     * 读 dialogState 决定显隐；打开时 fetch 目录定位目标工作区
+     * @param {object} props 组件属性（overlay 标准 props，防御式忽略）
+     * @returns {object} React 元素
+     */
+    function WorkspaceSettingsDialog(props) {
+      const React = require('react') // 模块加载器提供 React
+      const [tick, setTick] = React.useState(0) // 响应式订阅计数（驱动重渲染）
+      const [catalog, setCatalog] = React.useState(null) // 目录数据
+      const [error, setError] = React.useState('') // 错误信息
+      React.useEffect(() => dialogState.subscribe(() => { setTick((t) => t + 1) }), []) // 订阅状态变化（返回值=退订，由 React 清理）
+      const pending = dialogState.getSnapshot() // 当前挂起的工作区（null = 关闭）
+      React.useEffect(() => { // 目标工作区变化时拉目录
+        let cancelled = false // 卸载标记
+        if (pending === null) return () => {} // 无关闭不动作
+        fetch('/api/workspace-change/catalog', { method: 'POST' }) // 目录路由
+          .then((response) => response.json()) // 解析外壳
+          .then((body) => { if (!cancelled) setCatalog(body.value) }) // 写入目录
+          .catch((reason) => { if (!cancelled) setError(String(reason)) }) // 错误记录
+        return () => { cancelled = true } // 卸载取消
+      }, [pending?.workspaceId, tick]) // 目标或订阅触发变化时重拉
+      if (pending === null) return null // 无挂起：不渲染
+      const workspace = catalog?.workspaces.find((row) => row.workspaceId === pending.workspaceId) // 目标工作区
+      const mask = { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 } // 遮罩
+      const card = { width: 'min(480px, 90vw)', maxHeight: '80vh', overflow: 'auto', padding: '20px', borderRadius: 12, background: 'var(--dsw-alias-bg-layer-1, #fff)', color: 'inherit', fontSize: 13, boxShadow: '0 8px 32px rgba(0,0,0,0.2)' } // 卡片
+      if (catalog === null) return React.createElement('div', { style: mask }, React.createElement('div', { style: card }, error !== '' ? error : '加载中…')) // 首屏
+      if (workspace === undefined) return React.createElement('div', { style: mask }, React.createElement('div', { style: card }, `工作区不存在：${pending.title}`)) // 目标消失
+      return React.createElement('div', { style: mask }, React.createElement('div', { style: card }, // 对话框卡片
+        React.createElement(WorkspaceEditForm, { // 编辑表单（复用设置页组件）
+          workspace,
+          catalogs: { presets: catalog.presets, permissions: catalog.permissions, models: catalog.models }, // 三类目录
+          defaults: { preset: catalog.defaultPreset, permission: catalog.defaultPermission, model: catalog.defaultModel }, // 全局默认
+          onSave: (workspaceId, settings) => { // 保存：提交后关闭对话框
+          void fetch('/api/workspace-change/save', { // 保存路由
+            method: 'POST',
+            headers: { 'content-type': 'application/json' }, // JSON 头
+            body: JSON.stringify({ workspaceId, settings }), // 请求体
+          }).then((response) => response.json()) // 解析外壳
+            .then((body) => { if (body.ok !== false) dialogState.set(null) }) // 成功关闭
+            .catch(() => { /* 失败留在对话框内，表单错误条展示 */ }) // 失败不关
+        },
+          onCancel: () => { dialogState.set(null) }, // 取消关闭
+          styles, // 共享行内样式
+        }),
+        React.createElement('button', { type: 'button', style: { marginTop: 12 }, onClick: () => { dialogState.set(null) } }, '关闭'), // 底部关闭按钮
+      ))
+    }
+
+    /**
+     * 菜单图标组件（contextMenu.icon keyed 槽：按 key 注册，组件渲染 src）
+     * 形状对齐原生菜单项（重命名/复制目录均带图标），保证整体性
+     * @param {object} props 标准渲染 props（icon = { key, src? }）
+     * @returns {object} React 元素
+     */
+    function WorkspaceChangeIcon(props) {
+      const React = require('react') // 模块加载器提供 React
+      const icon = props?.icon // 图标元数据
+      if (icon?.src !== undefined) { // 有 src：渲染图片（14px，与原生菜单图标同规格）
+        return React.createElement('img', { src: icon.src, width: 14, height: 14, alt: '', draggable: false }) // 禁用拖拽避免误触
+      }
+      return React.createElement('span', null, '⚙') // 兜底字形
+    }
+
+    /** cordis 依赖的服务名：工作区/会话（排序）、槽位（设置页与对话框）、右键菜单（菜单贡献） */
+    const inject = ['workspaces', 'sessions', 'slots', 'contextMenus'];
+
+    // —— 右键菜单对话框的挂起状态（零依赖响应式：getSnapshot + subscribe 同 ObservableSnapshot 形状）——
+    const dialogListeners = new Set() // 订阅者集合
+    let dialogValue = null // 当前值：{ workspaceId, title } | null
+    const dialogState = { // 响应式状态（形状对齐宿主 ObservableSnapshot）
+      getSnapshot: () => dialogValue, // 读当前挂起工作区
+      set: (value) => { // 写入并通知订阅者
+        dialogValue = value // 更新值
+        for (const listener of [...dialogListeners]) listener() // 逐个通知（拷贝防重入）
+      },
+      subscribe: (listener) => { // 订阅变化
+        dialogListeners.add(listener) // 加入集合
+        return () => { dialogListeners.delete(listener) } // 退订函数
+      },
+    }
+
+    // 行内样式表（模块级共享：设置页与对话框共用）
+    const styles = {
+      root: { padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: 'var(--dsw-alias-label-primary, inherit)' },
+      row: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 6 },
+      rowTitle: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      summary: { opacity: 0.66, fontSize: 12 },
+      button: { border: 'none', background: 'none', color: 'var(--dsw-alias-state-business-primary, #3975ea)', cursor: 'pointer', padding: '2px 6px' },
+      form: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px', border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)', borderRadius: 8 },
+      field: { display: 'flex', flexDirection: 'column', gap: 4 },
+      select: { fontSize: 13, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)', background: 'var(--dsw-alias-bg-layer-1, inherit)', color: 'inherit' },
+      actions: { display: 'flex', gap: 8, justifyContent: 'flex-end' },
+    }
+
+    /**
+     * 设置页组件：工作区列表 + 每工作区会话默认设置编辑（fetch 驱动，自包含状态）
+     * props：close（设置面板关闭）+ 标准渲染 props（防御式解构）
+     * @param {object} props 组件属性
+     * @returns {object} React 元素
+     */
+    function WorkspaceSettingsSection(props) {
+      const React = require('react') // 模块加载器提供 React
+      const { close } = props // 设置面板的关闭回调（owner 契约）
+      const [catalog, setCatalog] = React.useState(null) // 目录数据（null = 加载中）
+      const [editing, setEditing] = React.useState(null) // 正在编辑的工作区（null = 列表态）
+      const [error, setError] = React.useState('') // 错误信息
+      // 拉取目录（挂载时一次；保存后由保存函数回调刷新）
+      React.useEffect(() => {
+        let cancelled = false // 卸载标记
+        fetch('/api/workspace-change/catalog', { method: 'POST' }) // 目录路由
+          .then((response) => response.json()) // 解析外壳
+          .then((body) => { if (!cancelled) setCatalog(body.value) }) // 写入目录
+          .catch((reason) => { if (!cancelled) setError(String(reason)) }) // 错误记录
+        return () => { cancelled = true } // 卸载取消
+      }, [])
+      // 行内样式表已提为模块级共享（见上方 styles）
+      // 保存当前编辑内容（POST /save 后刷新目录）
+      const save = async (workspaceId, settings) => {
+        try {
+          const response = await fetch('/api/workspace-change/save', { // 保存路由
+            method: 'POST',
+            headers: { 'content-type': 'application/json' }, // JSON 头
+            body: JSON.stringify({ workspaceId, settings }), // 请求体
+          })
+          const body = await response.json() // 解析外壳
+          if (!response.ok || body.ok === false) throw new Error(body?.error?.message ?? `HTTP ${response.status}`) // 业务错误
+          setEditing(null) // 回到列表态
+          setCatalog(body.value.catalog) // 刷新目录
+        } catch (reason) {
+          setError(String(reason)) // 错误展示
+        }
+      }
+      if (catalog === null) return React.createElement('div', { style: styles.root }, error || '加载中…') // 首屏
+      // 编辑表单（选工作区后渲染）
+      if (editing !== null) {
+        const workspace = catalog.workspaces.find((row) => row.workspaceId === editing) // 当前编辑对象
+        if (workspace === undefined) return null // 目标消失
+        return React.createElement(WorkspaceEditForm, { // 编辑表单组件
+          workspace, catalogs: { presets: catalog.presets, permissions: catalog.permissions, models: catalog.models }, defaults: { preset: catalog.defaultPreset, permission: catalog.defaultPermission, model: catalog.defaultModel }, onSave: save, onCancel: () => setEditing(null), styles,
+        })
+      }
+      // 列表态：每个工作区一行
+      return React.createElement('div', { style: styles.root },
+        error !== '' ? React.createElement('div', { style: { color: '#d33' } }, error) : null, // 错误条
+        catalog.workspaces.map((workspace) => React.createElement('div', { key: workspace.workspaceId, style: styles.row }, // 行容器
+          React.createElement('span', { style: styles.rowTitle, title: workspace.path }, workspace.title), // 标题（悬停显路径）
+          React.createElement('span', { style: styles.summary }, summaryText(workspace.settings)), // 设置摘要
+          React.createElement('button', { type: 'button', style: styles.button, onClick: () => setEditing(workspace.workspaceId) }, workspace.configured ? '编辑' : '配置'), // 编辑入口
+        )),
+        close !== undefined ? React.createElement('button', { type: 'button', style: styles.button, onClick: close }, '关闭') : null, // 关闭面板
+      )
+    }
+
+    /**
+     * 工作区设置摘要文案（null = 继承全局默认）
+     * @param {{preset: string|null, permission: string|null, model: {provider: string, model: string, reasoningEffort?: string}|null}} settings 设置对象
+     * @returns {string} 单行摘要
+     */
+    function summaryText(settings) {
+      const parts = [] // 摘要片段
+      if (settings.preset !== null) parts.push(`模式: ${settings.preset}`) // preset
+      if (settings.permission !== null) parts.push(`权限: ${settings.permission}`) // 权限
+      if (settings.model !== null) parts.push(`模型: ${settings.model.provider}/${settings.model.model}`) // 模型
+      return parts.length === 0 ? '继承全局默认' : parts.join(' · ') // 汇总
+    }
+
+    /**
+     * 编辑表单组件：preset / 权限 / 模型+力度三个选择器，改动即保存
+     * @param {object} props workspace（目标工作区）、catalogs（三类目录）、defaults（全局默认）、onSave、onCancel、styles
+     * @returns {object} React 元素
+     */
+    function WorkspaceEditForm(props) {
+      const React = require('react') // 模块加载器提供 React
+      const { workspace, catalogs, defaults, onSave, onCancel, styles } = props // 解构
+      const [preset, setPreset] = React.useState(workspace.settings.preset ?? null) // 当前 preset（null=继承）
+      const [permission, setPermission] = React.useState(workspace.settings.permission ?? null) // 当前权限
+      const [modelProvider, setModelProvider] = React.useState(workspace.settings.model?.provider ?? '') // 模型 provider
+      const [modelId, setModelId] = React.useState(workspace.settings.model?.model ?? '') // 模型 id
+      const [effort, setEffort] = React.useState(workspace.settings.model?.reasoningEffort ?? '') // 推理力度
+      const [loadedModels, setLoadedModels] = React.useState(null) // 已载入的模型（null = 用目录数据；数组 = 用载入结果）
+      const [loadingModels, setLoadingModels] = React.useState(false) // 载入中标记
+      // 当前 provider 组下的模型列表（载入结果优先于目录；力度随模型联动）
+      const group = catalogs.models.find((row) => row.provider === modelProvider) // 按 provider 找组
+      const sourceModels = loadedModels !== null ? loadedModels : (group?.models ?? []) // 载入优先
+      const modelOptions = sourceModels.map((row) => ({ model: row.id ?? row.model, name: row.name ?? (row.id ?? row.model), efforts: row.efforts ?? row.reasoning?.efforts ?? [] })) // 归一为下拉形状
+      // 载入：实时拉取所选 provider 下可用的模型（绕过 Host 生成级目录的惰性）
+      const loadModels = async () => {
+        if (modelProvider === '') return // 未选 provider 不动作
+        setLoadingModels(true) // 标记载入中
+        try {
+          const response = await fetch('/api/workspace-change/load-models', { // 载入路由
+            method: 'POST',
+            headers: { 'content-type': 'application/json' }, // JSON 头
+            body: JSON.stringify({ provider: modelProvider }), // 请求体
+          })
+          const body = await response.json() // 解析外壳
+          if (!response.ok || body.ok === false) throw new Error(body?.error?.message ?? `HTTP ${response.status}`) // 业务错误
+          setLoadedModels(body.value.models ?? []) // 写入载入结果
+        } catch (reason) {
+          setError(String(reason)) // 错误展示
+        } finally {
+          setLoadingModels(false) // 清除载入中标记
+        }
+      }
+      // 保存：组装设置文档（空串视为继承默认）
+      const submit = () => {
+        const settings = { preset, permission, model: null } // 基础形状
+        if (modelProvider !== '' && modelId !== '') { // 选了模型
+          settings.model = { provider: modelProvider, model: modelId } // 模型
+          if (effort !== '') settings.model.reasoningEffort = effort // 力度可选
+        }
+        onSave(workspace.workspaceId, settings) // 交给保存函数
+      }
+      return React.createElement('div', { style: styles.form }, // 表单容器
+        React.createElement('div', { style: { fontWeight: 600 } }, `编辑工作区：${workspace.title}`), // 标题
+        React.createElement('div', { style: { fontSize: 12, opacity: 0.7, wordBreak: 'break-all' } }, workspace.path), // 路径
+        selectField('模式（agent preset）', catalogs.presets, (row) => row.id, (row) => row.name ?? row.id, preset, (value) => setPreset(value), defaults.preset, '跟随全局默认'), // preset 选择器
+        selectField('权限预设', catalogs.permissions, (row) => row.value, (row) => row.name ?? row.value, permission, (value) => setPermission(value), defaults.permission, '跟随全局默认'), // 权限选择器
+        React.createElement('div', { style: styles.field }, // 模型选择器（两级 + 载入）
+          React.createElement('label', null, '模型'),
+          React.createElement('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            React.createElement('select', { style: styles.select, value: modelProvider, onChange: (event) => { setModelProvider(event.target.value); setModelId(''); setEffort(''); setLoadedModels(null) } }, // provider 切换时清空模型/力度与载入结果
+              React.createElement('option', { value: '' }, '跟随全局默认'),
+              [...new Set(catalogs.models.map((row) => row.provider))].map((provider) => React.createElement('option', { key: provider, value: provider }, provider))), // provider 选项
+            modelProvider !== ''
+              ? React.createElement('button', { type: 'button', style: styles.button, onClick: () => { void loadModels() }, disabled: loadingModels }, loadingModels ? '载入中…' : '载入') // 载入按钮：实时拉取该 provider 可用模型
+              : null,
+            modelProvider !== ''
+              ? React.createElement('select', { style: styles.select, value: modelId, onChange: (event) => { setModelId(event.target.value); setEffort('') } }, // 模型切换时清空力度
+                  React.createElement('option', { value: '' }, '选择模型'),
+                  modelOptions.map((row) => React.createElement('option', { key: row.model, value: row.model }, row.name ?? row.model))) // 模型选项
+              : null,
+            modelOptions.find((row) => row.model === modelId)?.efforts?.length
+              ? React.createElement('select', { style: styles.select, value: effort, onChange: (event) => setEffort(event.target.value) }, // 力度选择器
+                  React.createElement('option', { value: '' }, '默认力度'),
+                  modelOptions.find((row) => row.model === modelId).efforts.map((row) => React.createElement('option', { key: row.id, value: row.id }, row.name ?? row.id))) // 力度选项
+              : null,
+          ),
+        ),
+        React.createElement('div', { style: styles.actions }, // 操作区
+          React.createElement('button', { type: 'button', style: styles.button, onClick: submit }, '保存'), // 保存
+          React.createElement('button', { type: 'button', style: styles.button, onClick: onCancel }, '取消'), // 取消
+        ),
+      )
+    }
+
+    /**
+     * 通用选择器字段（带"跟随全局默认"哨兵项的 select + label）
+     * @param {string} label 字段标签
+     * @param {readonly unknown[]} options 选项数组
+     * @param {(row: unknown) => string} valueOf 选项值提取
+     * @param {(row: unknown) => string} labelOf 选项显示名提取
+     * @param {string|null} current 当前值（null = 哨兵项）
+     * @param {(value: string) => void} onChange 变化回调
+     * @param {string|undefined} globalDefault 全局默认值（哨兵项文案）
+     * @param {string} sentinelLabel 哨兵项文案
+     * @returns {object} React 元素
+     */
+    function selectField(label, options, valueOf, labelOf, current, onChange, globalDefault, sentinelLabel) {
+      const React = require('react') // 模块加载器提供 React
+      const hasCurrent = current !== null && options.some((row) => valueOf(row) === current) // 当前值是否仍在目录中
+      const value = hasCurrent ? current : '' // 无效值回退哨兵
+      return React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } }, // 字段容器
+        React.createElement('label', { style: { fontSize: 12, opacity: 0.8 } }, label), // 标签
+        React.createElement('select', { style: { fontSize: 13, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)', background: 'var(--dsw-alias-bg-layer-1, inherit)', color: 'inherit' }, value, onChange: (event) => onChange(event.target.value === '' ? null : event.target.value) }, // 选择器（空串=继承）
+          React.createElement('option', { value: '' }, sentinelLabel), // 哨兵项
+          options.map((row) => React.createElement('option', { key: valueOf(row), value: valueOf(row) }, labelOf(row))), // 选项
+          globalDefault !== undefined && globalDefault !== '' && !options.some((row) => valueOf(row) === globalDefault)
+            ? React.createElement('option', { value: globalDefault, disabled: true }, `全局默认: ${globalDefault}`) // 目录中缺失的全局默认提示
+            : null,
+        ),
+      )
+    }
+
+    /**
+     * 插件挂载入口：订阅快照变化、监听用户输入，启动首轮校验
+     * 快照变化仅在已解锁时重排；键盘输入解锁并触发结算
+     * @param {object} ctx cordis 插件上下文
+     * @returns {void}
+     */
+    function apply(ctx) {
+      const onSnapshot = () => {
+        if (!inputArmed) return; // 未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
+        attempts = 0; // 解锁期快照有新变化，重置重试计数
+        schedule(ctx); // 调度一次顺序校验
+      };
+      const offWorkspaces = ctx.workspaces.list.subscribe(onSnapshot); // 订阅工作区快照（顺序、创建时间变更）
+      const offSessions = ctx.sessions.list.subscribe(onSnapshot); // 订阅会话快照（活动时间刷新驱动排名）
+      keydownListener = (event) => { onUserInput(ctx); }; // document 级键盘监听：任何输入即解锁（event 参数未用，签名由 addEventListener 决定）
+      document.addEventListener('keydown', keydownListener); // 挂载输入监听
+      schedule(ctx); // 启动时先校验一次，把历史遗留的非活跃序排列补齐（此后仅解锁后才重排）
+      // —— P4 设置中心：注册设置页（settings.section 列表槽位）——
+      ctx.slots.inject('settings.section', () => { // 惰性注入：槽位被消费时才注册
+        let unregister // 注册句柄
+        const update = () => {
+          unregister ??= ctx.slots.register({ // 注册设置页条目（幂等：仅首次）
+            name: 'settings.section', id: 'workspace-change', order: 30, // 页标识与导航位次
+            label: () => '工作区设置', // 导航文案（简体中文）
+            locale: 'workspace-change', // 本插件词典键
+            inject: () => ({}), // 注入面为空（组件自取数据）
+          }, WorkspaceSettingsSection) // 渲染组件
+        }
+        update() // 立即注册
+        return () => { unregister?.() } // 卸载时注销
+      }, 'dsh-workspace-change.settings-section') // 生命周期标签
+      // —— P5 右键菜单直入：工作区行"工作区设置"项 + overlay 对话框 ——
+      ctx.slots.inject('contextMenu.icon', function* () { // 图标注册（keyed 槽，对齐原生菜单项图标）
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-settings' }, WorkspaceChangeIcon) // key → 图标组件
+      }, 'dsh-workspace-change.menu-icon')
+      ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = workspace，形状见 ui-workspace 契约）
+        id: 'workspace-change', // 贡献命名空间 id
+        target: 'workspace', // 工作区行右键菜单
+        order: 100, // 在原生项之后
+        resolve: (target) => [{ // 动作列表：单一"工作区设置"入口（带图标，与重命名/复制目录同规格）
+          id: 'open-settings', // 动作 id
+          label: '工作区设置', // 菜单文案
+          icon: { key: 'workspace-change-settings', src: WORKSPACE_CHANGE_ICON_SRC }, // 图标引用（keyed 槽 + SVG data URI）
+          run: () => { dialogState.set({ // 打开对话框：记录目标工作区
+            workspaceId: target.workspaceId, // 工作区标识
+            title: target.displayTitle ?? target.path, // 显示名兜底路径
+          }) },
+        }],
+      }), 'dsh-workspace-change.context-menu')
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({ // overlay 对话框（常驻注册，内部按状态显隐）
+        name: 'shell.overlay',
+        id: 'workspace-change-dialog', // overlay 条目 id
+        locale: 'workspace-change', // 词典键
+        inject: () => ({}), // 注入面为空（组件自取数据）
+      }, WorkspaceSettingsDialog), 'dsh-workspace-change.dialog')
+      ctx.effect(() => () => { // 插件卸载时的清理函数
+        offWorkspaces(); // 退订工作区快照
+        offSessions(); // 退订会话快照
+        document.removeEventListener('keydown', keydownListener); // 移除输入监听
+        clearTimeout(armTimer); // 清宽限定时器
+        clearTimeout(timer); // 清防抖定时器
+      }, 'dsh-workspace-change.unsubscribe')
+      // 菜单贡献与 overlay 条目的注销由各自的 ctx.effect / slots.inject 生命周期托管
+    }
+
+    return { apply, inject, __algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder } }; // 交还模块契约；__algo 仅供离线算法检查
+  },
+});

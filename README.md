@@ -1,0 +1,84 @@
+---
+display_name: DSH 工作区统一设置插件
+display_name_en: DSH Workspace Change
+description_zh: DSH 工作区插件：按活跃度自动排序（工作区与组内会话）、每工作区会话默认设置（模式/权限/模型+推理力度）、右键菜单直入设置
+description_en: A DSH workspace plugin: activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
+author: CuillaUI
+homepage: cuillaui.github.io
+---
+
+# DSH Workspace Change
+
+DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整个工作区**——自动排序 + 每工作区会话默认设置 + 右键直入。
+
+社区插件，非 DeepSeek AI 官方产品。
+
+## 功能
+
+### 自动排序（活跃度驱动）
+
+- **工作区排序**：按"活跃度"倒序——排序键 = `max(工作区创建时间, 区内最新会话活动时间)`。最新创建或最新会话活动的工作区自动排最上面（"工作区旧但会话新"同样置顶）
+- **组内会话排序**：每个工作区内的会话按最后活动时间倒序，最新活动的会话排本组最上面；视图切到"手动"模式同样被纠正回时间序
+- **输入驱动，不打扰**：载入/打开会话期间列表静默不动（保证能稳定选定会话）；用户开始在输入框打字后才解锁上升，30 秒无输入重新锁定
+- 两个开关独立（`sortWorkspaces` / `sortSessions`，默认均开启）
+
+### 每工作区会话默认设置
+
+- **模式（agent preset）** / **权限预设** / **模型 + 推理力度**，按工作区保存（canonical path 键控，重命名工作区不丢设置）
+- 该工作区新建的空白会话自动继承全部默认值；会话内显式选择永远优先
+- **模型载入按钮**：模型选择器选 provider 后点"载入"，实时拉取该 provider 当前可用模型（绕过宿主目录的惰性载入）
+- **保存即生效**：保存工作区模型后，该工作区下所有已打开会话立即切换到新模型
+
+### 设置入口
+
+- 设置 → **工作区设置** 页：工作区列表 + 设置摘要 + 编辑表单（改动即保存）
+- **右键工作区行 → "工作区设置"**：直入该工作区设置对话框（带图标，与原生菜单项同规格）
+
+## 安装
+
+需要 DSH `>=0.2.2-rc.5 <0.3.0-0`（Web UI + 插件支持）。
+
+```sh
+dsh plugin --profile <profile> add dsh-workspace-change
+```
+
+安装后重启 DSH（Desktop 应用完全退出再打开），浏览器硬刷新一次。
+
+## 使用
+
+1. **排序**：无需操作——新建工作区/会话活动后自动排列（打字后生效）
+2. **配置工作区**：右键工作区行 → 工作区设置 → 选模式/权限/模型 → 保存
+3. **验证继承**：在该工作区新建会话，composer 应自动显示该工作区所选模型
+
+## 配置
+
+插件设置存储于 localStorage 键 `dsh-workspace-change:config:v1`：
+
+```json
+{ "sortWorkspaces": true, "sortSessions": true }
+```
+
+关闭某个开关即恢复该维度原生手动排序。每工作区会话设置存储于 `$DSH_HOME/storages/workspace-change/settings.json`。
+
+## 架构
+
+| 文件 | 职责 |
+|------|------|
+| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型 |
+| `client.js` | 客户端半：活跃度排序（G1/G2，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框 |
+| `cordis.patch.yml` | bundle patch（profile 插件树插入） |
+| `test/` | 离线检查（排序算法 11 项 + 宿主半 24 项，`node test/*.mjs` 直接运行） |
+
+设计原则：只走公开 service 命令与 slot 契约（`ctx.workspaces`、`ctx.sessions`、`ctx.slots`、`ctx.contextMenus`、`ctx.llm.listModels`、`agentPresets`、`permissionPresets`），全部服务防御式取用；会话日志保持权威，插件只写标准事件。
+
+## 离线检查
+
+```sh
+node --check client.js && node --check index.js
+node test/sort.check.mjs   # 排序算法（无依赖）
+node test/host.check.mjs   # 宿主半纯函数（无依赖）
+```
+
+## 许可证
+
+[MIT](LICENSE) © CuillaUI

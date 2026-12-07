@@ -1,0 +1,4 @@
+# 将本插件行插入 DSH profile 插件树（结构参照本机 dsh-workspace-browser 先例）
+- insert:
+    - id: dsh-workspace-change
+      name: dsh-workspace-change

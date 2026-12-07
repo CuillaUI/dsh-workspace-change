@@ -1,0 +1,28 @@
+---
+display_name: DSH 工作区统一设置插件
+display_name_en: DSH Workspace Change
+description_zh: DSH 工作区插件：按活跃度自动排序（工作区与组内会话）、每工作区会话默认设置（模式/权限/模型+推理力度）、右键菜单直入设置
+description_en: A DSH workspace plugin: activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
+author: CuillaUI
+homepage: cuillaui.github.io
+---
+
+# CHANGELOG
+
+2026-12-07 20:50(北京时间) GitHub 发布整理：新增 LICENSE（MIT）与 .gitignore；README 重写为发布版（功能清单/安装/使用/配置/架构/离线检查/免责声明）；HANDOFF/PLAN 泛化本机路径（敏感信息清零）；四份 md frontmatter 描述统一；目录清理（_research 空目录不入库）
+2026-12-07 20:35(北京时间) G2+P9 完成：① 菜单图标换真齿轮（8 齿旋转生成 SVG）；② G2 组内会话时间序——sessionTargetOrder + applySessionOrder（insertSessionBefore 持久化，手动模式同样强制时间序），config 增加 sortSessions 开关（默认开），tick 双维度共享防抖，算法测试扩至 11 项全过；③ P9 复审完成（守卫/防抖/收敛/清理链路完整无阻塞，两处文档瑕疵修复），版本 1.0.9 → 1.1.0（待重启生效）
+2026-12-07 20:15(北京时间) 菜单项图标（用户需求"与重命名/复制目录整体性对齐"）：注册 contextMenu.icon keyed 槽图标组件（gear SVG data URI，14px）+ 菜单项 icon: { key, src } 引用；取证链 View.tsx:27（renderSlot keyed）、file-actions 先例（generator yield 注册）、ContextMenuApplicationIcon（src 渲染 img）；版本 1.0.8 → 1.0.9（待重启生效）
+2026-12-07 20:05(北京时间) P5 右键菜单直入落地：client.js 注册 contextMenus 贡献（工作区行右键加"工作区设置"项）+ shell.overlay 自绘对话框（复用编辑表单，响应式状态零依赖自实现）；取证 MenuContribution/MenuAction 契约（registry.ts/types.ts）与 workspace target 形状；版本 1.0.7 → 1.0.8（待重启生效）
+2026-12-07 19:55(北京时间) 修复（用户反馈）：保存工作区模型后同工作区已打开会话未切换——save 分支新增 applyModelToLiveSessions：对该工作区 live 会话强制 append model/selection（用户显式保存=显式意图，幂等跳过已在新模型）；同时补上空白会话补应用（applyToWorkspaceBlankSessions），版本 1.0.6 → 1.0.7（待重启生效）
+2026-12-07 19:45(北京时间) 模型载入按钮（用户需求）：编辑表单模型区加"载入"按钮——选 provider（如 tianyi）后点击实时拉取该 provider 可用模型（绕过 Host 生成级目录惰性）；宿主半新增 `/api/workspace-change/load-models` 路由（ctx.llm.listModels + resolveModelInfo 补力度）；双侧语法与 32 项离线检查全过，版本 1.0.5 → 1.0.6（待重启生效）
+2026-12-07 19:40(北京时间) P4 重启验收：活跃度排序 UI 生效（agent-skill 居顶）；catalog/save 路由实测全通（curl 直测，返回完整工作区列表+设置摘要，settings.json 存储文件已创建）；设置页 UI 因宿主窗口输入策略限制无法自动化验证，交用户手动确认
+2026-12-07 19:35(北京时间) P4 设置中心落地：宿主半（index.js 重写：JSON 存储 + catalog/save 路由 + agent/created 继承 preset/权限/模型+力度，含模型请求覆盖与"不覆盖用户显式选择"判定，24 项离线检查全过）+ 客户端半（settings.section 注册"工作区设置"页：工作区列表 + preset/权限/模型+力度编辑表单，改动即保存）；版本 1.0.4 → 1.0.5（待重启生效）
+2026-12-07 19:15(北京时间) 行为修订 v3（用户反馈"上升太快没法选定会话"）：重排改为输入驱动——载入/打开会话期间快照静默不重排，用户开始打字（document keydown）解锁上升，30 秒无输入重新锁定；client.js 增加输入监听与解锁状态机，版本 1.0.3 → 1.0.4
+2026-12-07 19:00(北京时间) 排序规则修订（用户需求）：工作区排序键改为活跃度 = max(自身创建时间, 区内最新会话 updatedAt)，"工作区旧但会话新"同样置顶；client.js 双源订阅（workspaces+sessions）、inject 增加 session-controller，算法测试扩至 8 项全过，profile 副本已同步（待重启生效），版本 1.0.2 → 1.0.3
+2026-12-07 18:50(北京时间) 装机验证通过：重启后读取 ~/.dsh/storages/workspace.json，26 个工作区在 workspaceIds 中严格按 createdAt 降序（最新 agent-skill 12-06 在最顶、最旧 Stock 10-25 在最底），与原生 append 升序行为相反，证明插件已加载并执行顺序纠正；G1 验收达成
+2026-12-07 18:38(北京时间) 装机完成（文件层）：desktop profile 写入 dependencies（file: 形态，与 lockfile 一致）+ dsh.profile.bundles 条目，node_modules 包就位，配置 JSON 校验通过（备份 profile-desktop-package.json.bak-1796639637）；剩余步骤：用户完全退出并重开 Desktop 应用生效（CLI 对 desktop profile 受 Electron 专属管理限制，dump-config 验证被拒属预期）
+2026-12-07 18:28(北京时间) P2 关键验证完成（六项取证闭合：insertBefore 调用链/access/会话订阅/插件注册先例/workspace-settings 蓝图/逆序归位算法推演）+ P3 G1 排序核心落地：新增 package.json、cordis.patch.yml、index.js、client.js、test/sort.check.mjs，语法检查与算法 7 项离线检查全过（装机 spike 待重启窗口），版本 1.0.1 → 1.0.2
+2026-12-07 18:15(北京时间) 需求回退：撤销"三插件完整纳入+完工卸载"约束，本机三个插件保留安装、长期共存，规划恢复 v2 分层整合模式（重量层只做统一入口），版本 1.0.2 → 1.0.1
+2026-12-07 18:10(北京时间) 需求升级 v3：三插件（workspace-browser/better-sidebar/archive-manager）完整功能必须纳入、完工后卸载旧插件、借鉴源码用完即清；推荐路径 A（依赖聚合+自研核心），新增三插件功能验收清单与 P8 迁移卸载/P9 清理阶段，版本 1.0.1 → 1.0.2
+2026-12-07 18:00(北京时间) 需求变更 v2：目标改为工作区按创建时间/会话按活动时间自动排序 + 统一设置中心整合工作区插件功能（含每工作区会话设置），完成借鉴插件调研（本机 3 个 + 市场 12 个），重写 PLAN/README/HANDOFF，版本 1.0.0 → 1.0.1
+2026-12-07 17:50(北京时间) 立项：完成 DSH 会话自动置顶插件可行性分析与工作规划，创建项目骨架（PLAN/README/HANDOFF/VERSION 1.0.0）

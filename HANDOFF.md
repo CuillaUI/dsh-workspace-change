@@ -1,0 +1,95 @@
+---
+display_name: DSH 工作区统一设置插件
+display_name_en: DSH Workspace Change
+description_zh: DSH 工作区插件：按活跃度自动排序（工作区与组内会话）、每工作区会话默认设置（模式/权限/模型+推理力度）、右键菜单直入设置
+description_en: A DSH workspace plugin: activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
+author: CuillaUI
+homepage: cuillaui.github.io
+---
+
+# HANDOFF · 交接记录
+
+## 一、项目目标一句话（v2 · 已回退 v3）
+
+工作区按创建时间倒序自动排列、组内会话按 updatedAt 倒序自动排列，并以一个统一设置面板整合工作区设置（核心：每工作区会话默认设置）；本机已装三插件**保留安装、长期共存**（v3 的"完整纳入+卸载"约束已于 2026-12-07 撤销）。
+
+## 二、约束现状
+
+- ~~C1 三插件完整功能纳入~~ → **已撤销**（回退 1.0.1）：重量层不重写，设置面板只做统一入口跳转。
+- ~~C2 完工后卸载三插件~~ → **已撤销**：三插件保留安装。
+- C3 借鉴研读源码放 `_research/`、P9 整目录删除、不进 profile → **保留**（市场借鉴插件本就未安装本机，无需卸载）。
+
+## 三、已完成
+
+- [x] v1/v2 可行性分析与源码取证。
+- [x] v3 尝试（三插件完整整合+卸载）→ 用户回退，恢复 v2 分层整合规划，版本回到 1.0.1。
+- [x] 借鉴插件调研（名单见 PLAN 第三节）。
+
+## 四、源码取证笔记（DSH 0.2.2-rc.5）
+
+取证根目录：DSH 安装包 `resources/app/dsh/node_modules/@deepseek-ai/`（DSH 0.2.2-rc.5）
+
+| 结论 | 证据文件 | 关键点 |
+|------|----------|--------|
+| 工作区组顺序 = 宿主持久顺序，可写 | `dsh-api-workspace-controller/src/commands.ts` | `insertBefore()`；`WorkspaceInsertBeforeRequest` |
+| 工作区创建时间可用 | `dsh-client-ui-workspace/src/client/tree.ts` | `Date.parse(workspace.createdAt)`，`WorkspaceView.createdAt` |
+| 组内会话按 updatedAt 降序 | 同上 `tree.ts` + `stores.ts` | `orderByRecency()`；默认 `orderBy: 'updated'`（persist `dsh.workspace.view.v5`） |
+| 排序三层结构 | 同上 `tree.ts` | 组顺序(Host) → 组内(投射 order + pinned 前置) → 归档/空白/subagent 可见性规则 |
+| 置顶/归档/手动顺序命令 | `dsh-api-workspace-controller/src/commands.ts` | `pinSession` / `unpinSession` / `insertSessionBefore` / `archiveSession`（access：`workspace/*`） |
+| 侧栏浏览区是独占洞 | `dsh-client-ui-sidebar/src/client/contract/slots.ts` | `sidebar.workspaces` single → 统一设置面板走独立面板/设置页入口 |
+| 行级装饰槽位可用 | `dsh-client-ui-workspace/src/client/contract/slots.ts` | `sidebar.session.row.leading/trailing/hover`、`sidebar.workspaces.session.menu.item` |
+| 本地插件注册先例 | `profiles/desktop/node_modules/dsh-workspace-browser/package.json` | `dsh.bundle.patch: ./cordis.patch.yml` + `dsh.client.inject` 清单（workspace-controller、session-controller、ui-workspace、ui-sidebar、ui-layout、ui-context-menu、client-locale、api-remotes） |
+| 三插件均为标准 bundle 可共存 | 本机三插件 `package.json` / README | workspace-browser 带 `dsh.bundle.patch`；better-sidebar 提供 `ctx.betterSidebar` 扩展点与聚合 auto-yield；archive-manager 以 `ui-workspace-archive-manager` id 注册不冲突 |
+| profile 树组成 | `profiles/desktop/cordis.yml`（4 行） | 根为空数组，树 = package.json bundles + `cordis.patch.yml`（364 行，`- id/name/config` 条目）+ `--patch` overlay |
+
+## 五、借鉴插件名单
+
+- 本机已装（保留安装，仅借鉴实现）：`dsh-workspace-browser` 0.4.19、`dsh-better-sidebar` 0.33.0、`@michengai/dsh-archive-manager` 1.5.4
+- 市场（未安装本机，仅信息借鉴）：`dsh-workspace-settings` 1.1.0（会话设置核心参考）、`dsh-workspace-status` 0.3.7、`dsh-better-workspace` 0.48.1、`dsh-workspace-scope` 0.5.4、`dsh-workspace-plus` 0.9.2、`dsh-workspace-archiver` 0.3.1、`dsh-workspace-grid` 1.0.1、`dsh-workspace-api-key` 0.3.1、`dsh-workspace-memories` 1.2.2、`dsh-move-to-workspace` 0.2.0、`@junerver/dsh-workspace` 1.3.0、`dsh-drag-workspace` 0.2.1、`dsh-plugin-no-workspace` 1.5.7
+
+## 六、P2 关键验证 —— 已完成（2026-12-07）
+
+| 验证项 | 结论 | 证据 |
+|--------|------|------|
+| ① 工作区列表订阅 + 重排调用 | ✅ 客户端 service `ctx.workspaces`：`list.getSnapshot()/list.subscribe()`（WorkspaceSource）、`insertBefore(workspaceId, beforeWorkspaceId?)`（乐观本地排序 + remote 转宿主 `@Remote('insertBefore')`） | `dsh-api-workspace-controller/src/client/service.ts`、`model.ts:144-155`、`index.ts:139` |
+| ② access 授权 | ✅ 宿主侧 `follow` 流按 `remoteAccess.allows({kind:'workspace'})` 过滤可见性；同 peer 客户端插件调用 service 无额外闸门（与 UI 行级 `workspace/pinSession` access 检查是两回事） | `dsh-api-workspace-controller/src/index.ts:207-210` |
+| ③ 会话列表订阅 | ✅ `ctx.sessions`（ISessions，Context 声明合并）；活动事件 `api-session/activity → handleSessionActivity(sessionId, updatedAt)` 实时刷新 updatedAt | `dsh-api-session-controller/src/client/index.ts:90-123` |
+| ④ 本地插件注册先例 | ✅ `dsh-workspace-browser/cordis.patch.yml` 仅 3 行 `- insert: [{id, name}]`；client entry 契约 = `window.__ModuleLoader__.load({ id, factory(require){ ... return { apply, inject } } })`，entry `inject` 为服务名数组（如 `['workspaces']`），package.json `dsh.client.inject` 为包名数组 | 本机 `dsh-workspace-browser/lib/client.js:1623`、`package.json` |
+| ⑤ `dsh-workspace-settings` 研读 | ✅ README 全文取得（未装机、未下载文件，零残留）：七项每工作区默认（Mode/Permissions/Model/Effort/Work details/Collapse timing/Agent teamwork）；存储 `$DSH_HOME/storages/workspace-settings/settings.json`（按工作区 canonical path 为 key）；宿主半监听 `agent/created` 在空白会话应用默认，用 `workspaceRegistry/agentPresets/permissionPresets/sessionController/agentDefaultModel` 公共服务；模型覆盖走 Agent-scoped `system-prompt/assemble` + `agent/request` 首次请求后停止；客户端注册 `settings.section` 页 + `shell.overlay` 层 + `contextMenus` API 贡献右键菜单；零构建（index.js/client.js 单文件） | github.com/Thunderunruly/workspace-settings README |
+| ⑥ G1 逆序归位算法推演 | ✅ 目标序 T 从尾部往前逐个 `insertBefore(T[i], T[i+1])`（i=n-1..1，末位无后继则 append），任意当前排列均可收敛，已收敛时逐位比对零开销退出 | 手推多组用例（[x,a,b,c]、[c,b,a,x]、[b,c,a]） |
+
+G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最新会话在本组最上"；"纠正 manual 模式"需访问 ui-workspace view store（persist 键 `dsh.workspace.view.v5`，存储介质待查），降级为 P5 设置页提供开关时一并实现。
+
+## 七、风险提示
+
+- 自动排序与手动拖拽互斥（同一份持久数据）：G1/G2 独立开关，默认开。
+- 重量层功能（文件浏览/归档/双工作台）不重写，只做统一入口，避免重复造轮子。
+- 不改动已装三插件的注册条目与数据，只读引用，保证共存。
+- DSH 升级后按第四节表格逐项复核依赖 API。
+
+## 八、装机状态（2026-12-07）
+
+- ✅ profile `package.json`：`dependencies["dsh-workspace-change"] = "file:D:/Programs/agent-skill/dsh-workspace-change"` + `dsh.profile.bundles` 追加条目（JSON 校验通过，无重复键）
+- ✅ `pnpm-lock.yaml` 有条目（官方 `dsh plugin add` 实际完成依赖安装，仅末尾 bundle 预检因既有断链报错）
+- ✅ `node_modules/dsh-workspace-change` 包就位（含 dsh.bundle.patch + dsh.client 声明）
+- ✅ 改前备份：profile package.json 备份于本机备份目录（时间戳命名）
+- ✅ **已生效并验证（18:50）**：用户完全退出并重开 Desktop 应用后，读取 `~/.dsh/storages/workspace.json`——26 个工作区在 `workspaceIds` 中严格按 `createdAt` 降序（最新 agent-skill 12-06 居首、最旧 Stock 10-25 居尾），与原生 append 升序行为相反，证明插件加载成功并执行了全量顺序纠正；G1 验收达成
+- desktop profile 受 Electron 专属管理：`dsh --profile desktop --dump-config` 拒绝执行属预期，装机验证改用配置文件直读
+
+## 九、P4 设置中心（2026-12-07 完成，版本 1.0.5）
+
+- ✅ 宿主半 `index.js`：存储 `~/.dsh/storages/workspace-change/settings.json`（canonical path 键控、原子落盘）；路由 `/api/workspace-change/{catalog,save}`（connection.fetch 优先、webServer 前缀回退、同源校验）；`agent/created` 继承（preset 经 `agentPresets.select`、权限经 `permissionPresets.set`、模型经 Agent 级 `system-prompt/assemble`+`agent/request` 首次请求覆盖 + 空白会话 `model/selection` 事件）；全部服务 `ctx.get` 防御式取用；`mayApplyValue` 保证不覆盖用户显式选择；离线检查 24 项（test/host.check.mjs）
+- ✅ 客户端半 `client.js`：`settings.section` 注册"工作区设置"页（order 30）——工作区列表 + 设置摘要 + 编辑表单（preset/权限/模型两级+力度联动），fetch 驱动、改动即保存；模块 inject 增加 `slots`
+- ✅ 重启后实测（19:24）：① 活跃度排序 UI 生效（agent-skill 居顶）；② catalog 路由 `POST /api/workspace-change/catalog` 返回完整工作区列表+设置摘要；③ save 路由返回新目录且 `~/.dsh/storages/workspace-change/settings.json` 已创建（56 字节空存储）——宿主半全链路通
+- ✅ 模型载入（19:45，v1.0.6）：编辑表单模型区"载入"按钮 → `POST /api/workspace-change/load-models`（宿主 `ctx.llm.listModels(provider)` + `resolveModelInfo` 补推理力度），绕过 Host 生成级目录惰性；取证依据 `dsh-llm/src/index.ts:733`（单 provider 模型发现）与 `dsh-api-session-controller/src/catalog.ts:27`（目录构建即 listModels，惰性/隔离失败导致部分 provider 无模型）
+- ⚠️ 验证限制：DSH 宿主窗口禁止桌面输入（HOST_INPUT_DENIED）、宿主地址禁止浏览器通道（WCU_POLICY_DENIED）→ 设置页 UI 无法自动化验证，需用户手动看一眼：设置 → 工作区设置
+- ✅ P5 右键菜单直入（20:05，v1.0.8）：取证链——`MenuContribution`（id/target/order/observe?/resolve，registry.ts:30）、`MenuAction`（id/label/run/disabled/children，types.ts:78-84）、workspace target 形状（`{workspaceId, path, displayTitle}`，ui-workspace 声明）；实现：`ctx.contextMenus.register` 贡献（resolve 返回"工作区设置"动作，run 写 dialogState）+ `shell.overlay` 常驻条目渲染 `WorkspaceSettingsDialog`（fetch 目录定位工作区 → 复用 WorkspaceEditForm → 保存/取消关闭）；**宿主设置面板无程序化打开 API**（openSettings 仅传给 settings.launcher 占位者）→ 采用 dsh-workspace-settings 同款自绘对话框模式；dialogState 为零依赖自实现响应式（getSnapshot/set/subscribe）
+- ✅ 菜单项图标（20:15，v1.0.9）：`contextMenu.icon` keyed 槽注册（`slots.inject` + generator yield `slots.register({ name: 'contextMenu.icon', key })`，file-actions 先例）；组件按 `props.icon.src` 渲染 img（14px，ContextMenuApplicationIcon 同款）；动作 `icon: { key: 'workspace-change-settings', src: 齿轮 SVG data URI }`；图标为 URL 编码 SVG（circle + 八向辐条）
+- ✅ 用户实测成功（19:36）：`settings.json` 已存在真实配置——agent-skill 工作区 model = tianyi/TIANYI_Xing4.1-Preview（preset/permission 继承默认）——设置页 UI、载入按钮、保存路由全链路用户侧验证通过
+- ✅ G2 组内会话时间序（20:35，v1.1.0）：`sessionTargetOrder`（updatedAt 降序，未知会话沉底）+ `applySessionOrder`（组内逆序归位，经 `insertSessionBefore` 持久化——手动模式下同样强制时间序）；config 增加 `sortSessions` 开关（默认开）；tick 双维度（G1 工作区 + G2 组内会话）共享防抖与收敛判定；算法测试 11 项全过
+- ✅ P9 复审完成（20:35）：通读 client.js 全文 570 行——守卫/防抖/收敛/清理链路完整无阻塞问题；修复两处文档瑕疵（头部注释过期、行尾杂分号）；G2 写放大评估：收敛后 tick 零写操作，仅活动变化时 O(n) insertSessionBefore，与 G1 同模式可接受
+- 项目状态：**核心功能全部落地**（G1/G2/输入驱动/设置中心/模型载入/保存后切模型/右键菜单+图标），version 1.1.0 已同步 profile 副本，待重启生效
+
+## 十、下一步
+
+按 PLAN.md 第四节执行 P2（关键验证）→ P3（排序核心）→ P4（设置中心）→ P5（统一入口）。
