@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-07 20:15(北京时间) GitHub 发布完成：仓库 CuillaUI/dsh-workspace-change（公开）已创建并推送 main 分支（提交 6f49631，12 项文件全部就位，API 验证通过）；本地 .git/config 无凭据残留，token 仅经环境变量传入未落盘
 2026-12-07 20:50(北京时间) GitHub 发布整理：新增 LICENSE（MIT）与 .gitignore；README 重写为发布版（功能清单/安装/使用/配置/架构/离线检查/免责声明）；HANDOFF/PLAN 泛化本机路径（敏感信息清零）；四份 md frontmatter 描述统一；目录清理（_research 空目录不入库）
 2026-12-07 20:35(北京时间) G2+P9 完成：① 菜单图标换真齿轮（8 齿旋转生成 SVG）；② G2 组内会话时间序——sessionTargetOrder + applySessionOrder（insertSessionBefore 持久化，手动模式同样强制时间序），config 增加 sortSessions 开关（默认开），tick 双维度共享防抖，算法测试扩至 11 项全过；③ P9 复审完成（守卫/防抖/收敛/清理链路完整无阻塞，两处文档瑕疵修复），版本 1.0.9 → 1.1.0（待重启生效）
 2026-12-07 20:15(北京时间) 菜单项图标（用户需求"与重命名/复制目录整体性对齐"）：注册 contextMenu.icon keyed 槽图标组件（gear SVG data URI，14px）+ 菜单项 icon: { key, src } 引用；取证链 View.tsx:27（renderSlot keyed）、file-actions 先例（generator yield 注册）、ContextMenuApplicationIcon（src 渲染 img）；版本 1.0.8 → 1.0.9（待重启生效）
