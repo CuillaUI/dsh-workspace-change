@@ -93,3 +93,7 @@ node test/host.check.mjs   # 宿主半纯函数（无依赖）
 ## 许可证
 
 [MIT](LICENSE) © CuillaUI
+
+## 插件市场收录声明
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
