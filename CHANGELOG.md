@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-08 13:05(北京时间) 插件 logo 对齐 dsh-download-progress：复制同款 icon.svg（蓝底白下载箭头）+ package.json files 收录，版本 1.1.0 → 1.1.1，profile 副本同步，GitHub 已推送（6db52d5）
 2026-12-07 20:20(北京时间) 修复 frontmatter YAML 解析错误（用户报错）：description_en 中半角冒号+空格破坏 YAML 映射，四份 md 冒号改破折号，逐行校验通过
 2026-12-07 20:15(北京时间) GitHub 发布完成：仓库 CuillaUI/dsh-workspace-change（公开）已创建并推送 main 分支（提交 6f49631，12 项文件全部就位，API 验证通过）；本地 .git/config 无凭据残留，token 仅经环境变量传入未落盘
 2026-12-07 20:50(北京时间) GitHub 发布整理：新增 LICENSE（MIT）与 .gitignore；README 重写为发布版（功能清单/安装/使用/配置/架构/离线检查/免责声明）；HANDOFF/PLAN 泛化本机路径（敏感信息清零）；四份 md frontmatter 描述统一；目录清理（_research 空目录不入库）
