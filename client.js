@@ -397,12 +397,19 @@ window.__ModuleLoader__.load({
      */
     function injectRecentModule(ctx) {
       if (recentContainer !== null) return true; // 已注入幂等返回
-      const scroller = document.querySelector('[data-sidebar-scrollport]') // 宿主滚动容器锚点
-      if (scroller === null) return false; // 未就绪（宽态未渲染或 DOM 未挂载）
+      // 锚点定位：优先工作区 slot 内部的会话树之前（真正"工作区里最上面"）
+      // 顺序：① 会话树 [role=tree] 的父容器 ② [data-slot=sidebar.workspaces] ③ 退回滚动容器
+      const scroller = document.querySelector('[data-sidebar-scrollport]') // 宿主滚动容器（兜底锚点）
+      const tree = document.querySelector('[data-slot="sidebar.workspaces"] [role="tree"]') // 工作区会话树
+      const workspaceArea = document.querySelector('[data-slot="sidebar.workspaces"]') // 工作区 slot 根
+      const host = tree?.parentElement ?? workspaceArea ?? scroller // 宿主容器（优先会话树父级）
+      if (host === null || host === undefined) return false; // 均未就绪
       const container = document.createElement('div') // 模块容器
       container.setAttribute('data-dsh-wsc-recent', '') // 自标记（卸载清理定位用）
-      container.style.cssText = 'padding:6px 0 8px;border-bottom:1px solid var(--dsw-alias-border-l3,#eee);' // 容器样式（与工作区区块视觉连续）
-      scroller.insertBefore(container, scroller.firstChild) // 插入滚动容器最顶 = 工作区区块最上面
+      container.style.cssText = 'padding:6px 0 8px;margin:0 10px;border-bottom:1px solid var(--dsw-alias-border-l3,#eee);' // 容器样式（与工作区行对齐）
+      // 插入位置：会话树之前（工作区区块内最顶）；无树时插 slot 最前；兜底滚动容器最前
+      if (tree !== null && tree !== undefined && tree.parentElement === host) host.insertBefore(container, tree) // 树前
+      else host.insertBefore(container, host.firstChild) // slot/滚动容器最前
       container.addEventListener('click', (event) => { // 事件委托（容器级一次绑定）
         const target = event.target.closest('[data-action]') // 找动作元素
         if (target === null) return // 非本模块元素
@@ -647,8 +654,8 @@ window.__ModuleLoader__.load({
         injectRecentModule(ctx) // 立即尝试注入（容器未就绪返回 false）
         // 自愈观察器：滚动容器晚出现（宽态延迟渲染）或被宿主重渲染移除时自动处理
         const recentObserver = new MutationObserver(() => { // DOM 变动观察
-          if (recentContainer === null) { // 未注入：容器出现即注入
-            if (document.querySelector('[data-sidebar-scrollport]') !== null) injectRecentModule(ctx) // 锚点就绪即注入
+          if (recentContainer === null) { // 未注入：工作区区域出现即注入
+            if (document.querySelector('[data-slot="sidebar.workspaces"]') !== null) injectRecentModule(ctx) // 工作区 slot 就绪
           } else if (!document.contains(recentContainer)) { // 已注入但被宿主清出 DOM：重注入
             recentContainer = null // 先清登记（重注入前复位状态）
             injectRecentModule(ctx) // 重新注入
