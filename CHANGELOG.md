@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-09 07:50(北京时间) 按 awesome-dsh-plugin 收录要求改造：package.json 补 repository 字段（npm 包与仓库自动关联）、files 增收 icon-256.png 与 screenshots.json；新增 screenshots.json（市场详情页截图顺序）；新增 submission/CuillaUI__dsh-workspace-change.yml 投稿文件（category=usage，中英描述与代码一致、以句号结尾，icon 指向 GitHub 位图）；生成 icon-256.png（市场 tile 只收位图，SVG 会被拒）；版本 1.1.9 → 1.1.10
 2026-12-08 14:55(北京时间) 展示图配色改浅色（无色）：00-banner 封面与 03-gallery 拼版背景由黑改白、卡片改浅灰、文字改深灰；版本不变（纯文档资源）
 2026-12-08 14:50(北京时间) 展示图调整：按用户要求从拼版中移除 141331 截图（影响布局），4 张重新拼版（1200×1228，两行各两张），README 无需改动（仍引用同一文件名）
 2026-12-08 14:45(北京时间) 展示图更新：删除 01/02 两张自制截图，改用用户提供的 5 张截图（Screenshots 目录）智能拼版为 03-screenshots-gallery.png（1200×1680，宽图独占/竖图并排），README 预览区改引用拼版图；版本不变（纯文档资源）

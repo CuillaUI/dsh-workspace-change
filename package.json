@@ -1,7 +1,11 @@
 {
   "name": "dsh-workspace-change",
-  "version": "1.1.9",
-  "description": "DSH 插件：工作区按创建时间自动倒序、组内会话按活动时间置顶，并提供统一工作区设置中心",
+  "version": "1.1.10",
+  "description": "DSH 插件：工作区按活跃度自动倒序、组内会话按活动时间置顶，并提供统一工作区设置中心",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CuillaUI/dsh-workspace-change.git"
+  },
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -28,7 +32,9 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
-    "icon.svg"
+    "icon.svg",
+    "icon-256.png",
+    "screenshots.json"
   ],
   "keywords": [
     "dsh-plugin",
