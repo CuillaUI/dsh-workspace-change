@@ -91,7 +91,8 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - ✅ "最近对话"模块（13:15，v1.1.2）：`recentSessions` 纯函数（过滤 subagent/归档/blank + updatedAt 倒序 + 截断 5）+ `RecentSessionsModule`（shell.overlay，fixed 定位侧栏顶部 top:132px 工作区区块之上，折叠态随宽态隐藏）；点击经 `ctx.get('uiWorkspace').openSession(id)`（navigation.ts:195 取证的公开 Service）；零写操作不改目录归属；算法测试 15 项全过
 - ✅ 最近对话交互优化（13:40，v1.1.3）：每行标题截断前 10 字（超长加省略号，悬停 title 显完整）+ 标题行右侧"收起/展开"折叠按钮（React useState，折叠时仅隐藏列表）
 - ✅ 最近对话模块改 DOM 注入（13:50，v1.1.4）：注入宿主滚动容器 `[data-sidebar-scrollport]` 顶部（`insertBefore(container, firstChild)`）= 工作区区块最上面，随滚动跟随；React 组件重写为手写 DOM（`escapeHtml` 标题转义防注入、`mainSessionIdOf`（retainedBy.mainView>0）当前会话高亮、容器级事件委托）；容器未就绪 200ms×10 重试；卸载清理 DOM+退订+清定时器；风险：依赖宿主 DOM 属性（dsh-workspace-browser 同款先例），DSH 升级变动时回退浮层方案
-- 项目状态：**核心功能全部落地**（G1/G2/输入驱动/设置中心/模型载入/保存后切模型/右键菜单+图标/最近对话内嵌+折叠），version 1.1.4 已同步 profile 副本与 GitHub
+- ✅ 最近对话注入自愈（14:00，v1.1.5）：注册移至 apply() 最前（try 隔离）+ MutationObserver（容器晚出现自动注入/被清自动重注入）+ 3 秒兜底定时器 + 注入成功 console.info 诊断日志
+- 项目状态：version 1.1.5 已同步 profile 副本与 GitHub；若重启后仍不显示，按 Ctrl+Shift+I 开控制台查 [dsh-workspace-change] 日志定位
 
 ## 十、下一步
 

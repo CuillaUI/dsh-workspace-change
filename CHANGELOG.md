@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-08 14:00(北京时间) 修复最近对话不显示：模块注册移至 apply() 最前（排除前序异常）+ MutationObserver 自愈（容器晚出现自动注入、被宿主重渲染清除自动重注入）+ 兜底定时器延长至 3 秒 + 注入成功打诊断日志；版本 1.1.4 → 1.1.5
 2026-12-08 13:50(北京时间) 最近对话模块改为 DOM 注入（用户要求"放在工作区里面最上面"）：注入宿主滚动容器 [data-sidebar-scrollport] 顶部（insertBefore firstChild），随侧栏滚动自然跟随；React 组件改为手写 DOM（escapeHtml 防注入、mainSessionIdOf 高亮、事件委托）；容器未就绪 2 秒内 200ms 重试；移除原 shell.overlay 浮层注册；版本 1.1.3 → 1.1.4，profile 副本与 GitHub 已同步（b2a7f01）
 2026-12-08 13:40(北京时间) 最近对话交互优化（用户需求）：每行标题只显前 10 字（超长加省略号，悬停显完整标题）+ 标题行右侧折叠按钮（收起/展开切换）；清理一处冗余守卫；版本 1.1.2 → 1.1.3，profile 副本与 GitHub 已同步（2bff9a1）
 2026-12-08 13:15(北京时间) 新增"最近对话"模块（shell.overlay 自绘，fixed 定位于侧栏顶部工作区区块之上）：全局最新五次会话（过滤 subagent/归档/blank），点击经 uiWorkspace 服务打开，零写操作不改目录归属；recentSessions 纯函数 + 相对时间文案，算法测试扩至 15 项全过，版本 1.1.1 → 1.1.2，profile 副本与 GitHub 已同步（90ece4e）
