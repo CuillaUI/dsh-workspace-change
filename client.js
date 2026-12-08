@@ -328,73 +328,98 @@ window.__ModuleLoader__.load({
       return `${Math.floor(diff / 86_400_000)} 天前` // 更久
     }
 
-    // —— "最近对话"模块的挂载上下文（apply 时捕获，组件经此访问服务）——
-    let recentCtx = null; // 插件上下文（null = 未挂载）
+    // —— "最近对话"模块状态（手写 DOM，注入侧栏滚动容器顶部 = 工作区区块最上面）——
+    let recentContainer = null; // 注入的 DOM 容器（null = 未注入）
+    let recentCollapsed = false; // 折叠态（收起列表）
+    let recentRenderCtx = null; // 渲染用上下文（apply 时捕获）
 
     /**
-     * "最近对话"模块（shell.overlay 自绘，fixed 定位于侧栏顶部工作区区块之上）
-     * 全局视角列出最新五次对话；点击经 uiWorkspace 服务打开会话；零写操作
-     * @returns {object} React 元素
+     * HTML 转义（标题是用户数据，防注入破坏结构）
+     * @param {string} text 原始文本
+     * @returns {string} 转义后文本
      */
-    function RecentSessionsModule() {
-      const React = require('react') // 模块加载器提供 React
-      const ctx = recentCtx // 挂载上下文（防御式：未挂载时不订阅）
-      const [tick, setTick] = React.useState(0) // 响应式订阅计数（驱动重渲染）
-      const [uiWorkspace, setUiWorkspace] = React.useState(undefined) // 导航服务句柄（打开会话用）
-      const [collapsed, setCollapsed] = React.useState(false) // 折叠态（收起列表）
-      // 订阅会话与工作区快照（活动时刷新；服务句柄惰性解析）
-      React.useEffect(() => { // 挂载：解析 uiWorkspace 服务 + 订阅两个快照
-        if (ctx === null) return // 未挂载不动作
-        setUiWorkspace(ctx.get('uiWorkspace')) // 解析导航服务（防御式）
-        const offSessions = ctx.sessions.list.subscribe(() => { setTick((t) => t + 1) }) // 订阅会话快照
-        const offWorkspaces = ctx.workspaces.list.subscribe(() => { setTick((t) => t + 1) }) // 订阅工作区快照（归档集合变化）
-        return () => { offSessions(); offWorkspaces() } // 卸载退订
-      }, [])
-      const sessionSnapshot = ctx.sessions.list.getSnapshot() // 会话快照
-      const workspaceSnapshot = ctx.workspaces.list.getSnapshot() // 工作区快照（归档集合）
-      const items = recentSessions(sessionSnapshot, workspaceSnapshot?.archivedSessionIds) // 最近 5 条
-      if (ctx === null || items.length === 0) return null // 未挂载或无最近会话不渲染
-      // 浮层样式：fixed 定位于侧栏宽态区域顶部（新建会话按钮之下）
-      const moduleStyle = { // 模块容器样式
-        position: 'fixed', left: 0, top: 132, zIndex: 900, // 侧栏顶部（新建会话行之下），低于菜单浮层
-        width: 272, maxWidth: '72vw', // 侧栏宽态宽度
-        padding: '6px 10px 8px', // 内边距
-        background: 'var(--dsw-alias-bg-layer-1, #fff)', // 主题背景
-        borderBottom: '1px solid var(--dsw-alias-border-l3, #eee)', // 底部分隔线
-        fontSize: 13, color: 'var(--dsw-alias-label-primary, inherit)', // 文字色
-        userSelect: 'none', // 标题区不可选中
-      }
-      const titleStyle = { // 区块标题样式（弱化层级）
-        fontSize: 11, fontWeight: 600, opacity: 0.55, letterSpacing: 0.5, marginBottom: 4,
-      }
-      const rowStyle = (active) => ({ // 行样式（当前会话高亮）
-        display: 'flex', alignItems: 'center', gap: 6, padding: '4px 6px', borderRadius: 6,
-        cursor: uiWorkspace !== undefined ? 'pointer' : 'default', // 有导航服务才可点
-        background: active ? 'var(--dsw-alias-interactive-bg-active, rgba(0,0,0,0.06))' : 'none', // 当前会话高亮
-      })
-      const currentId = sessionSnapshot?.current // 当前打开的会话（防御式：快照形状兼容）
-      return React.createElement('div', { style: moduleStyle }, // 模块容器
-        React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } }, // 标题行（标题 + 折叠按钮）
-          React.createElement('span', { style: titleStyle }, '最近对话'), // 区块标题
-          React.createElement('button', { // 折叠按钮
-            type: 'button',
-            style: { border: 'none', background: 'none', color: 'inherit', opacity: 0.55, cursor: 'pointer', fontSize: 11, padding: '0 2px' }, // 弱化样式
-            onClick: () => { setCollapsed((v) => !v) }, // 切换折叠态
-            title: collapsed ? '展开最近对话' : '收起最近对话', // 悬停提示
-          }, collapsed ? '展开 ▸' : '收起 ▾'), // 按钮文案随状态
-        ),
-        collapsed ? null : items.map((item) => React.createElement('button', { // 折叠时隐藏列表
-          key: item.id, type: 'button', style: rowStyle(item.id === currentId),
-          title: item.title, // 悬停显完整标题
-          onClick: () => { uiWorkspace?.openSession(item.id) }, // 打开会话（服务缺失静默）
-        },
-          React.createElement('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title.length > 10 ? item.title.slice(0, 10) + '…' : item.title), // 标题（只显前 10 字）
-          React.createElement('span', { style: { fontSize: 11, opacity: 0.5, flex: 'none' } }, relativeTime(item.updatedAt)), // 相对时间
-        )),
-      )
+    function escapeHtml(text) {
+      return String(text) // 强制字符串
+        .replaceAll('&', '&amp;') // 与号最先替换（避免二次转义）
+        .replaceAll('<', '&lt;') // 尖括号
+        .replaceAll('>', '&gt;') // 尖括号
+        .replaceAll('"', '&quot;') // 引号
+        .replaceAll("'", '&#39;') // 单引号
     }
 
-    /** cordis 依赖的服务名：工作区/会话（排序与最近列表）、槽位（设置页与对话框与最近模块）、右键菜单（菜单贡献） */
+    /**
+     * 当前主会话 id（retainedBy.mainView > 0，同宿主 tree.ts 的 mainSessionId 逻辑）
+     * @param {unknown} list 会话列表快照
+     * @returns {string|undefined} 当前会话 id
+     */
+    function mainSessionIdOf(list) {
+      const found = Object.values(list?.byId ?? {}).find((session) => (session.retainedBy?.mainView ?? 0) > 0) // 找主视图保留的会话
+      return found?.id // 返回其 id（防御式）
+    }
+
+    /**
+     * 渲染"最近对话"模块内容（手写 DOM：标题行 + 5 行会话；标题截断 10 字；折叠按钮）
+     * 模块已注入侧栏滚动容器顶部（工作区区块最上面），随侧栏滚动自然跟随
+     * @returns {void}
+     */
+    function renderRecentModule() {
+      const ctx = recentRenderCtx // 渲染上下文
+      if (recentContainer === null || ctx === null) return; // 未注入不渲染
+      const list = ctx.sessions.list.getSnapshot() // 会话快照
+      const archived = ctx.workspaces.list.getSnapshot()?.archivedSessionIds ?? [] // 归档集合
+      const items = recentSessions(list, archived) // 最近 5 条
+      const current = mainSessionIdOf(list) // 当前会话（高亮）
+      if (items.length === 0) { recentContainer.hidden = true; return } // 无最近会话隐藏容器
+      recentContainer.hidden = false // 有内容显示
+      const headerStyle = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;opacity:0.55;letter-spacing:0.5px;margin:0 0 4px;padding:0 10px;' // 标题行样式
+      const rowBase = 'display:flex;align-items:center;gap:6px;padding:4px 6px;margin:0 10px 2px;border-radius:6px;cursor:pointer;background:none;font:inherit;color:inherit;text-align:left;width:calc(100% - 20px);' // 行基础样式
+      // 组装 HTML（标题 + 折叠按钮 + 列表行）
+      let html = `<div style="${headerStyle}"><span>最近对话</span>` // 标题行
+        + `<button type="button" data-action="toggle" title="${recentCollapsed ? '展开最近对话' : '收起最近对话'}" style="border:none;background:none;color:inherit;opacity:0.55;cursor:pointer;font-size:11px;padding:0 2px;">${recentCollapsed ? '展开 ▸' : '收起 ▾'}</button></div>` // 折叠按钮
+      if (!recentCollapsed) { // 折叠时不出列表
+        html += items.map((item) => { // 逐行构建
+          const active = item.id === current ? 'background:var(--dsw-alias-interactive-bg-active,rgba(0,0,0,0.06));' : '' // 当前会话高亮
+          const shortTitle = item.title.length > 10 ? item.title.slice(0, 10) + '…' : item.title // 前 10 字
+          return `<button type="button" data-action="open" data-id="${escapeHtml(item.id)}" title="${escapeHtml(item.title)}" style="${rowBase}${active}">` // 行按钮
+            + `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(shortTitle)}</span>` // 标题（截断）
+            + `<span style="font-size:11px;opacity:0.5;flex:none;">${relativeTime(item.updatedAt)}</span>` // 相对时间
+            + `</button>`
+        }).join('') // 拼接行
+      }
+      recentContainer.innerHTML = html // 一次性写入
+    }
+
+    /**
+     * 注入"最近对话"模块到侧栏滚动容器顶部（工作区区块最上面）
+     * 锚点：[data-sidebar-scrollport]（宿主 SidebarRoot 声明的滚动容器）；未就绪时静默跳过
+     * @param {object} ctx 插件上下文
+     * @returns {boolean} 是否注入成功
+     */
+    function injectRecentModule(ctx) {
+      if (recentContainer !== null) return true; // 已注入幂等返回
+      const scroller = document.querySelector('[data-sidebar-scrollport]') // 宿主滚动容器锚点
+      if (scroller === null) return false; // 未就绪（宽态未渲染或 DOM 未挂载）
+      const container = document.createElement('div') // 模块容器
+      container.setAttribute('data-dsh-wsc-recent', '') // 自标记（卸载清理定位用）
+      container.style.cssText = 'padding:6px 0 8px;border-bottom:1px solid var(--dsw-alias-border-l3,#eee);' // 容器样式（与工作区区块视觉连续）
+      scroller.insertBefore(container, scroller.firstChild) // 插入滚动容器最顶 = 工作区区块最上面
+      container.addEventListener('click', (event) => { // 事件委托（容器级一次绑定）
+        const target = event.target.closest('[data-action]') // 找动作元素
+        if (target === null) return // 非本模块元素
+        if (target.dataset.action === 'toggle') { // 折叠按钮
+          recentCollapsed = !recentCollapsed // 切换折叠态
+          renderRecentModule() // 重渲染
+        } else if (target.dataset.action === 'open') { // 会话行
+          const uiWorkspace = ctx.get('uiWorkspace') // 导航服务（防御式）
+          if (uiWorkspace !== undefined) uiWorkspace.openSession(target.dataset.id) // 打开会话
+        }
+      })
+      recentContainer = container // 登记容器
+      renderRecentModule() // 首次渲染
+      return true // 注入成功
+    }
+
+    /** cordis 依赖的服务名：工作区/会话（排序与最近列表）、槽位（设置页与对话框）、右键菜单（菜单贡献） */
     const inject = ['workspaces', 'sessions', 'slots', 'contextMenus'];
 
     // —— 右键菜单对话框的挂起状态（零依赖响应式：getSnapshot + subscribe 同 ObservableSnapshot 形状）——
@@ -660,14 +685,25 @@ window.__ModuleLoader__.load({
         locale: 'workspace-change', // 词典键
         inject: () => ({}), // 注入面为空（组件自取数据）
       }, WorkspaceSettingsDialog), 'dsh-workspace-change.dialog')
-      // —— "最近对话"模块（shell.overlay：全局最新五次对话，零写操作）——
-      recentCtx = ctx; // 捕获挂载上下文供组件访问服务
-      ctx.slots.inject('shell.overlay', () => ctx.slots.register({ // overlay 常驻条目（内部按数据显隐）
-        name: 'shell.overlay',
-        id: 'recent-sessions', // overlay 条目 id
-        locale: 'workspace-change', // 词典键
-        inject: () => ({}), // 注入面为空（组件用模块级上下文）
-      }, RecentSessionsModule), 'dsh-workspace-change.recent-sessions')
+      // —— "最近对话"模块（DOM 注入侧栏滚动容器顶部 = 工作区区块最上面，随滚动跟随）——
+      recentRenderCtx = ctx; // 捕获渲染上下文
+      const onRecentSnapshot = () => { renderRecentModule() } // 快照变化刷新渲染
+      const offRecentSessions = ctx.sessions.list.subscribe(onRecentSnapshot) // 订阅会话快照（活动刷新）
+      const offRecentWorkspaces = ctx.workspaces.list.subscribe(onRecentSnapshot) // 订阅工作区快照（归档集合变化）
+      // 注入重试：滚动容器可能晚于插件挂载（DOM 未就绪），2 秒内每 200ms 重试一次
+      let injectTries = 0 // 已尝试次数
+      const injectTimer = setInterval(() => { // 重试定时器
+        if (recentContainer !== null || injectTries >= 10) { clearInterval(injectTimer); return } // 已注入或超限即停
+        injectTries += 1 // 计数
+        injectRecentModule(ctx) // 尝试注入
+      }, 200) // 200ms 间隔
+      ctx.effect(() => () => { // 插件卸载时的清理函数
+        offRecentSessions() // 退订会话快照
+        offRecentWorkspaces() // 退订工作区快照
+        clearInterval(injectTimer) // 清注入重试定时器
+        if (recentContainer !== null) recentContainer.remove() // 移除注入的模块 DOM
+        recentContainer = null // 清容器登记
+      }, 'dsh-workspace-change.recent-sessions')
       ctx.effect(() => () => { // 插件卸载时的清理函数
         offWorkspaces(); // 退订工作区快照
         offSessions(); // 退订会话快照
