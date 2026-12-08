@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-08 14:25(北京时间) 最近对话 marquee 对齐原生速度：取证原生 TITLE_MARQUEE_PX_PER_MS=0.03px/ms（web_fetch Rows.tsx），CSS animation 改 requestAnimationFrame 匀速 scrollLeft + 两端渐隐遮罩（data-scrolled/data-clipped）+ 离开复位；版本 1.1.8 → 1.1.9
 2026-12-08 14:20(北京时间) 最近对话 hover 标题滚动：注入 marquee 样式（hover 时 5s 往返滚动露出长标题后段），对齐原生会话行 hover 体验；版本 1.1.7 → 1.1.8
 2026-12-08 14:15(北京时间) 最近对话样式对齐原生：取消行默认黑框（button 加 border:none/background:transparent），标题不再硬截前 10 字（改完整文本 + CSS ellipsis，与其它会话一致）；版本 1.1.6 → 1.1.7
 2026-12-08 14:10(北京时间) 修正最近对话锚点：原插入滚动容器最顶（全局面板之前，从新会话往下排）→ 改插工作区 slot 内会话树 [role=tree] 之前，真正"工作区里最上面"；容器样式加 margin 对齐工作区行；版本 1.1.5 → 1.1.6

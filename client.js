@@ -358,6 +358,56 @@ window.__ModuleLoader__.load({
       return found?.id // 返回其 id（防御式）
     }
 
+    /** 原生同款标题跑马灯速度：0.03 像素/毫秒（TITLE_MARQUEE_PX_PER_MS） */
+    const MARQUEE_PX_PER_MS = 0.03 // 匀速（原生常量，来源 Rows.tsx）
+
+    /**
+     * 为所有"最近对话"行绑定 hover 跑马灯（rAF 驱动 scrollLeft，离开复位）
+     * 仅当标题 scrollWidth > clientWidth（超宽）才真正滚动，短标题无动作
+     * @returns {void}
+     */
+    function bindRecentMarquees() {
+      if (recentContainer === null) return; // 未注入不绑定
+      const rows = recentContainer.querySelectorAll('[data-action="open"]') // 所有会话行
+      for (const row of rows) { // 逐行绑定
+        const title = row.querySelector('[data-recent-title]') // 标题元素
+        if (title === null) continue // 无标题跳过
+        let raf = 0 // 当前动画帧
+        let last = 0 // 上帧时间戳
+        let offset = 0 // 当前滚动偏移
+        /** 渲染当前偏移并发布渐隐标记（同原生 placeTitle） */
+        const place = () => { // 写入滚动位置
+          const range = title.scrollWidth - title.clientWidth // 可滚动范围
+          if (range <= 0) { title.scrollLeft = 0; delete title.dataset.scrolled; delete title.dataset.clipped; return } // 无溢出复位
+          const clamped = Math.min(offset, range) // 钳制到范围
+          title.scrollLeft = clamped // 写入 scrollLeft
+          if (clamped > 0) title.dataset.scrolled = ''; else delete title.dataset.scrolled // 左渐隐标记
+          if (clamped < range) title.dataset.clipped = ''; else delete title.dataset.clipped // 右渐隐标记
+        }
+        /** 一帧步进：按 0.03px/ms 匀速推进 */
+        const step = (now) => { // rAF 回调
+          const delta = last === 0 ? 0 : now - last // 帧间隔（首帧 0）
+          last = now // 更新时戳
+          offset += MARQUEE_PX_PER_MS * delta // 匀速推进
+          const range = title.scrollWidth - title.clientWidth // 当前范围
+          if (range <= 0 || offset >= range) { place(); raf = 0; return } // 到底停（原生到底停，不循环）
+          place() // 写位置
+          raf = requestAnimationFrame(step) // 下一帧
+        }
+        row.addEventListener('pointerenter', () => { // hover 进入
+          if (raf !== 0) return // 已在跑
+          offset = title.scrollLeft // 从当前位置续跑
+          last = 0 // 重置时戳
+          raf = requestAnimationFrame(step) // 起跑
+        })
+        row.addEventListener('pointerleave', () => { // hover 离开
+          if (raf !== 0) { cancelAnimationFrame(raf); raf = 0 } // 停帧
+          offset = 0 // 复位偏移
+          place() // 标题回到起点
+        })
+      }
+    }
+
     /**
      * 渲染"最近对话"模块内容（手写 DOM：标题行 + 5 行会话；标题截断 10 字；折叠按钮）
      * 模块已注入侧栏滚动容器顶部（工作区区块最上面），随侧栏滚动自然跟随
@@ -372,14 +422,14 @@ window.__ModuleLoader__.load({
       const current = mainSessionIdOf(list) // 当前会话（高亮）
       if (items.length === 0) { recentContainer.hidden = true; return } // 无最近会话隐藏容器
       recentContainer.hidden = false // 有内容显示
-      if (recentStyleInjected === false) { // marquee 样式表只注入一次
+      if (recentStyleInjected === false) { // 渐隐遮罩样式只注入一次（对齐原生两端 fade）
         const style = document.createElement('style') // 样式标签
         style.setAttribute('data-dsh-wsc-recent-style', '') // 自标记
-        style.textContent = // 样式内容：hover 时标题横向滚动（超宽时才有可见位移）
-          '[data-dsh-wsc-recent] [data-action="open"]:hover [data-recent-title]{' // hover 选择器
-          + 'animation:wsc-marquee 5s ease-in-out infinite alternate;' // 5 秒往返滚动
-          + '}'
-          + '@keyframes wsc-marquee{0%{transform:translateX(0)}100%{transform:translateX(-40%)}}' // 关键帧（向左滚动露出后段；短标题无溢出则看不出位移）
+        style.textContent = // 样式内容：滚动时两端渐隐（原生同款 data-scrolled/data-clipped）
+          '[data-dsh-wsc-recent] [data-recent-title]{overflow:hidden;white-space:nowrap;flex:1;min-width:0;}' // 标题可滚动容器
+          + '[data-dsh-wsc-recent] [data-recent-title][data-scrolled]{mask-image:linear-gradient(to right,transparent,#000 12px);}' // 左端渐隐
+          + '[data-dsh-wsc-recent] [data-recent-title][data-clipped]{mask-image:linear-gradient(to left,transparent,#000 12px);}' // 右端渐隐
+          + '[data-dsh-wsc-recent] [data-recent-title][data-scrolled][data-clipped]{mask-image:linear-gradient(to right,transparent,#000 12px,#000 calc(100% - 12px),transparent);}' // 两端同时渐隐
         document.head.appendChild(style) // 注入到 head
         recentStyleInjected = true // 标记已注入
       }
@@ -393,12 +443,13 @@ window.__ModuleLoader__.load({
           const active = item.id === current ? 'background:var(--dsw-alias-interactive-bg-active,rgba(0,0,0,0.06));' : '' // 当前会话高亮
           const shortTitle = item.title // 标题完整显示（与其它会话一致，靠 CSS ellipsis 截断宽度）
           return `<button type="button" data-action="open" data-id="${escapeHtml(item.id)}" title="${escapeHtml(item.title)}" style="${rowBase}${active}">` // 行按钮
-            + `<span data-recent-title style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(shortTitle)}</span>` // 标题（hover 时 marquee，超宽才滚）
+            + `<span data-recent-title style="overflow:hidden;white-space:nowrap;">${escapeHtml(shortTitle)}</span>` // 标题（原生同款 scrollLeft marquee）
             + `<span style="font-size:11px;opacity:0.5;flex:none;">${relativeTime(item.updatedAt)}</span>` // 相对时间
             + `</button>`
         }).join('') // 拼接行
       }
       recentContainer.innerHTML = html // 一次性写入
+      bindRecentMarquees() // 重新绑定 hover 跑马灯（innerHTML 重写后旧监听失效）
     }
 
     /**
