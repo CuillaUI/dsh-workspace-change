@@ -290,7 +290,103 @@ window.__ModuleLoader__.load({
       return React.createElement('span', null, '⚙') // 兜底字形
     }
 
-    /** cordis 依赖的服务名：工作区/会话（排序）、槽位（设置页与对话框）、右键菜单（菜单贡献） */
+    /**
+     * 计算"最近对话"列表：全局会话按活动时间取前 N（默认 5）
+     * 过滤：排除 subagent 子会话、归档会话、空白占位会话（同原生可见性规则）
+     * 纯只读：不触碰工作区顺序与会话顺序，原有目录归属零影响
+     * @param {{ids?: readonly string[], byId?: Record<string, {updatedAt: number, title?: string, blank?: boolean, origin?: string}>}|undefined} sessionSnapshot 会话列表快照
+     * @param {readonly string[]} archivedIds registry 全局归档集合
+     * @param {number} limit 返回条数上限（默认 5）
+     * @returns {readonly {id: string, title: string, updatedAt: number}[]} 最近会话列表（活动时间倒序）
+     */
+    function recentSessions(sessionSnapshot, archivedIds, limit = 5) {
+      const archived = new Set(archivedIds ?? []) // 归档集合（O(1) 查询）
+      return (sessionSnapshot?.ids ?? []) // 遍历全量会话 id
+        .map((id) => { // 逐个取摘要
+          const summary = sessionSnapshot?.byId?.[id] // 会话摘要
+          if (summary === undefined) return null // 摘要未到的跳过
+          if (summary.origin === 'subagent') return null // 子代理会话排除
+          if (archived.has(id)) return null // 归档会话排除
+          if (summary.blank === true) return null // 空白占位会话排除
+          return { id, title: summary.title?.trim() || '(未命名)', updatedAt: summary.updatedAt } // 归一出行形状
+        })
+        .filter((entry) => entry !== null) // 移除被排除项
+        .sort((a, b) => b.updatedAt - a.updatedAt) // 活动时间倒序
+        .slice(0, limit) // 截断到上限
+    }
+
+    /**
+     * 相对时间文案（刚刚 / x 分钟前 / x 小时前 / x 天前）
+     * @param {number} updatedAt 活动时间戳（epoch 毫秒）
+     * @returns {string} 本地化相对时间
+     */
+    function relativeTime(updatedAt) {
+      const diff = Date.now() - updatedAt // 距今毫秒数
+      if (diff < 60_000) return '刚刚' // 一分钟内
+      if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前` // 一小时内
+      if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前` // 一天内
+      return `${Math.floor(diff / 86_400_000)} 天前` // 更久
+    }
+
+    // —— "最近对话"模块的挂载上下文（apply 时捕获，组件经此访问服务）——
+    let recentCtx = null; // 插件上下文（null = 未挂载）
+
+    /**
+     * "最近对话"模块（shell.overlay 自绘，fixed 定位于侧栏顶部工作区区块之上）
+     * 全局视角列出最新五次对话；点击经 uiWorkspace 服务打开会话；零写操作
+     * @returns {object} React 元素
+     */
+    function RecentSessionsModule() {
+      const React = require('react') // 模块加载器提供 React
+      const ctx = recentCtx // 挂载上下文（防御式：未挂载时不订阅）
+      const [tick, setTick] = React.useState(0) // 响应式订阅计数（驱动重渲染）
+      const [uiWorkspace, setUiWorkspace] = React.useState(undefined) // 导航服务句柄（打开会话用）
+      // 订阅会话与工作区快照（活动时刷新；服务句柄惰性解析）
+      React.useEffect(() => { // 挂载：解析 uiWorkspace 服务 + 订阅两个快照
+        if (ctx === null) return // 未挂载不动作
+        setUiWorkspace(ctx.get('uiWorkspace')) // 解析导航服务（防御式）
+        const offSessions = ctx.sessions.list.subscribe(() => { setTick((t) => t + 1) }) // 订阅会话快照
+        const offWorkspaces = ctx.workspaces.list.subscribe(() => { setTick((t) => t + 1) }) // 订阅工作区快照（归档集合变化）
+        return () => { offSessions(); offWorkspaces() } // 卸载退订
+      }, [])
+      const sessionSnapshot = ctx.sessions.list.getSnapshot() // 会话快照
+      const workspaceSnapshot = ctx.workspaces.list.getSnapshot() // 工作区快照（归档集合）
+      const items = recentSessions(sessionSnapshot, workspaceSnapshot?.archivedSessionIds) // 最近 5 条
+      if (ctx === null || items.length === 0) return null // 未挂载或无最近会话不渲染
+      // 浮层样式：fixed 定位于侧栏宽态区域顶部（新建会话按钮之下）
+      const moduleStyle = { // 模块容器样式
+        position: 'fixed', left: 0, top: 132, zIndex: 900, // 侧栏顶部（新建会话行之下），低于菜单浮层
+        width: 272, maxWidth: '72vw', // 侧栏宽态宽度
+        padding: '6px 10px 8px', // 内边距
+        background: 'var(--dsw-alias-bg-layer-1, #fff)', // 主题背景
+        borderBottom: '1px solid var(--dsw-alias-border-l3, #eee)', // 底部分隔线
+        fontSize: 13, color: 'var(--dsw-alias-label-primary, inherit)', // 文字色
+        userSelect: 'none', // 标题区不可选中
+      }
+      const titleStyle = { // 区块标题样式（弱化层级）
+        fontSize: 11, fontWeight: 600, opacity: 0.55, letterSpacing: 0.5, marginBottom: 4,
+      }
+      const rowStyle = (active) => ({ // 行样式（当前会话高亮）
+        display: 'flex', alignItems: 'center', gap: 6, padding: '4px 6px', borderRadius: 6,
+        cursor: uiWorkspace !== undefined ? 'pointer' : 'default', // 有导航服务才可点
+        background: active ? 'var(--dsw-alias-interactive-bg-active, rgba(0,0,0,0.06))' : 'none', // 当前会话高亮
+      })
+      if (items.length === 0) return null // 无最近会话不渲染
+      const currentId = sessionSnapshot?.current // 当前打开的会话（防御式：快照形状兼容）
+      return React.createElement('div', { style: moduleStyle }, // 模块容器
+        React.createElement('div', { style: titleStyle }, '最近对话'), // 标题行
+        items.map((item) => React.createElement('button', { // 每行一个按钮
+          key: item.id, type: 'button', style: rowStyle(item.id === currentId),
+          title: item.title, // 悬停显完整标题
+          onClick: () => { uiWorkspace?.openSession(item.id) }, // 打开会话（服务缺失静默）
+        },
+          React.createElement('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title), // 标题（截断）
+          React.createElement('span', { style: { fontSize: 11, opacity: 0.5, flex: 'none' } }, relativeTime(item.updatedAt)), // 相对时间
+        )),
+      )
+    }
+
+    /** cordis 依赖的服务名：工作区/会话（排序与最近列表）、槽位（设置页与对话框与最近模块）、右键菜单（菜单贡献） */
     const inject = ['workspaces', 'sessions', 'slots', 'contextMenus'];
 
     // —— 右键菜单对话框的挂起状态（零依赖响应式：getSnapshot + subscribe 同 ObservableSnapshot 形状）——
@@ -556,6 +652,14 @@ window.__ModuleLoader__.load({
         locale: 'workspace-change', // 词典键
         inject: () => ({}), // 注入面为空（组件自取数据）
       }, WorkspaceSettingsDialog), 'dsh-workspace-change.dialog')
+      // —— "最近对话"模块（shell.overlay：全局最新五次对话，零写操作）——
+      recentCtx = ctx; // 捕获挂载上下文供组件访问服务
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({ // overlay 常驻条目（内部按数据显隐）
+        name: 'shell.overlay',
+        id: 'recent-sessions', // overlay 条目 id
+        locale: 'workspace-change', // 词典键
+        inject: () => ({}), // 注入面为空（组件用模块级上下文）
+      }, RecentSessionsModule), 'dsh-workspace-change.recent-sessions')
       ctx.effect(() => () => { // 插件卸载时的清理函数
         offWorkspaces(); // 退订工作区快照
         offSessions(); // 退订会话快照
@@ -566,6 +670,6 @@ window.__ModuleLoader__.load({
       // 菜单贡献与 overlay 条目的注销由各自的 ctx.effect / slots.inject 生命周期托管
     }
 
-    return { apply, inject, __algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder } }; // 交还模块契约；__algo 仅供离线算法检查
+    return { apply, inject, __algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions } }; // 交还模块契约；__algo 仅供离线算法检查
   },
 });

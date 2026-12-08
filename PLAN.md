@@ -129,3 +129,33 @@ dsh-workspace-change/
     ├── index.ts           # 宿主入口（排序命令 + 设置存储）
     └── client/            # 客户端入口（列表订阅、排序纠正、设置面板）
 ```
+
+## 八、"最近对话"模块规划（2026-12-08）
+
+### 需求（用户确认）
+
+侧栏工作区区块**上方**新增"最近对话"模块：列出**最新五次对话**（全局视角、跨工作区、按最后活动时间），点击可打开对应会话；**只列出，不改变对话原有的目录归属与工作区分组结构**。
+
+### 可行性复查（全部取证闭合）
+
+| 点 | 结论 | 证据 |
+|----|------|------|
+| 位置 | `sidebar.workspaces` 是 single 洞被 ui-workspace 声明占用（"declaring is claiming"），其上方**无**可注入槽位 → 走 `shell.overlay` 自绘模块（fixed 定位侧栏顶部，宽态显示/折叠态隐藏） | `dsh-client-ui-sidebar/src/client/SidebarRoot.tsx:453-458`（regionArea 直接包 workspaces 洞，无前置槽位） |
+| 会话数据 | `ctx.sessions.list.getSnapshot()`：ids + byId（updatedAt/title），与 G1/G2 同源 | `dsh-api-session-controller/src/client/contract/sessions.ts:51` |
+| 打开会话 | `ctx.get('uiWorkspace').openSession(sessionId)`——ui-workspace 把导航服务注册为公开 ctx Service `'uiWorkspace'` | `dsh-client-ui-workspace/src/client/navigation.ts:195`（`super(ctx, 'uiWorkspace')`）、`:293-295`（openSession 实现） |
+| 不改目录 | 纯只读列表：零 `insertBefore`/`insertSessionBefore` 调用，原有分组结构零影响 | 本插件 G1/G2 才有写操作，本模块无 |
+| overlay 先例 | `shell.overlay` 已在本插件 P5 验证可用（对话框） | 本项目 client.js |
+
+### 实现计划
+
+1. **组件** `RecentSessionsModule`：订阅 `ctx.sessions.list` → 过滤（排除 subagent / 归档 / blank，同原生可见性规则）→ 按 updatedAt 取前 5 → 渲染标题行"最近对话" + 5 行（标题 + 相对时间）
+2. **定位**：fixed 定位于侧栏宽态区域（工作区区块上方），折叠态（rail 56px）隐藏；主题 token 取色对齐原生行样式
+3. **点击**：`ctx.get('uiWorkspace')?.openSession(id)`，防御式取用（服务缺失时行不可点）
+4. **零写操作**：不触碰工作区顺序与会话顺序，G1/G2 完全不受影响
+5. **测试**：离线检查——top-5 选取算法（过滤 + 排序 + 截断）抽为纯函数纳入 test/sort.check.mjs
+
+### 风险与边界
+
+- overlay 浮层不随侧栏滚动（fixed 常驻顶部）——快捷区常驻反而更好用；若用户要求流内嵌再评估 DOM 注入方案（dsh-workspace-browser 先例，依赖宿主 DOM，升级易碎，不作首选）
+- `uiWorkspace` 服务依赖 ui-workspace 已装载（本机恒定成立）；防御式取用缺失即静默
+- 归档会话按原生默认 filter 排除；空白会话不出现（原生列表也只显示当前 blank）

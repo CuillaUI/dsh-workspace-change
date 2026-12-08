@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'; // 读取被测插件源码
 globalThis.window = { __ModuleLoader__: { load: (mod) => { globalThis.__plugin = mod; } } }; // 伪造 DSH 模块加载器
 await import('../client.js'); // 执行插件脚本，触发 load 回调
 const entry = globalThis.__plugin.factory(() => ({})); // 调用 factory 取回模块导出（含算法钩子）
-const { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder } = entry.__algo; // 取出待测纯函数
+const { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions } = entry.__algo; // 取出待测纯函数
 
 /**
  * 按 DOM insertBefore 语义重排数组（模拟宿主工作区顺序写入）
@@ -127,5 +127,20 @@ check(group, ['s-new', 's-mid', 's-old'], '组内排列收敛到活动时间倒�
 // —— 用例 9（G2）：未知会话沉底保持稳定 ——
 check(sessionTargetOrder(['unknown', 'known'], { byId: { known: { updatedAt: 100 } } }), ['known', 'unknown'], '未知会话沉底');
 
+// —— 用例 10（最近对话）：全局最新 5 条，过滤 subagent/归档/blank ——
+const allSessions = { ids: ['s1', 's2', 's3', 's4', 's5', 's6', 's7'], byId: { // 7 个会话
+  s1: { updatedAt: 100, title: '旧对话' }, // 最旧
+  s2: { updatedAt: 200, title: '次旧' },
+  s3: { updatedAt: 300, title: '中间' },
+  s4: { updatedAt: 400, title: '新四', origin: 'subagent' }, // 子代理排除
+  s5: { updatedAt: 500, title: '新五' },
+  s6: { updatedAt: 600, title: '归档的' }, // 归档排除
+  s7: { updatedAt: 700, title: '最新' },
+} };
+check(recentSessions(allSessions, ['s6']).map((row) => row.id), ['s7', 's5', 's3', 's2', 's1'], '最近对话 = 过滤后按活动倒序取 5 条');
+check(recentSessions(allSessions, ['s6'], 3).length, 3, 'limit 参数截断生效');
+check(recentSessions({ ids: ['b'], byId: { b: { updatedAt: 1, blank: true } } }, []), [], '空白会话排除');
+check(recentSessions(undefined, []), [], '快照缺失返回空');
+
 if (failed > 0) process.exit(1); // 有失败则以非零码退出，供 CI/验收拦截
-console.log('活跃度 + 组内会话排序算法检查全部通过'); // 全部通过时输出总结
+console.log('活跃度 + 组内会话 + 最近对话算法检查全部通过'); // 全部通过时输出总结
