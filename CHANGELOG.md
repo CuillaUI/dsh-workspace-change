@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-08 14:15(北京时间) 最近对话样式对齐原生：取消行默认黑框（button 加 border:none/background:transparent），标题不再硬截前 10 字（改完整文本 + CSS ellipsis，与其它会话一致）；版本 1.1.6 → 1.1.7
 2026-12-08 14:10(北京时间) 修正最近对话锚点：原插入滚动容器最顶（全局面板之前，从新会话往下排）→ 改插工作区 slot 内会话树 [role=tree] 之前，真正"工作区里最上面"；容器样式加 margin 对齐工作区行；版本 1.1.5 → 1.1.6
 2026-12-08 14:00(北京时间) 修复最近对话不显示：模块注册移至 apply() 最前（排除前序异常）+ MutationObserver 自愈（容器晚出现自动注入、被宿主重渲染清除自动重注入）+ 兜底定时器延长至 3 秒 + 注入成功打诊断日志；版本 1.1.4 → 1.1.5
 2026-12-08 13:50(北京时间) 最近对话模块改为 DOM 注入（用户要求"放在工作区里面最上面"）：注入宿主滚动容器 [data-sidebar-scrollport] 顶部（insertBefore firstChild），随侧栏滚动自然跟随；React 组件改为手写 DOM（escapeHtml 防注入、mainSessionIdOf 高亮、事件委托）；容器未就绪 2 秒内 200ms 重试；移除原 shell.overlay 浮层注册；版本 1.1.3 → 1.1.4，profile 副本与 GitHub 已同步（b2a7f01）

@@ -372,14 +372,14 @@ window.__ModuleLoader__.load({
       if (items.length === 0) { recentContainer.hidden = true; return } // 无最近会话隐藏容器
       recentContainer.hidden = false // 有内容显示
       const headerStyle = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;opacity:0.55;letter-spacing:0.5px;margin:0 0 4px;padding:0 10px;' // 标题行样式
-      const rowBase = 'display:flex;align-items:center;gap:6px;padding:4px 6px;margin:0 10px 2px;border-radius:6px;cursor:pointer;background:none;font:inherit;color:inherit;text-align:left;width:calc(100% - 20px);' // 行基础样式
+      const rowBase = 'display:flex;align-items:center;gap:6px;padding:4px 6px;margin:0 10px 2px;border:none;border-radius:6px;cursor:pointer;background:transparent;font:inherit;color:inherit;text-align:left;width:calc(100% - 20px);' // 行基础样式（border:none 取消默认黑框）
       // 组装 HTML（标题 + 折叠按钮 + 列表行）
       let html = `<div style="${headerStyle}"><span>最近对话</span>` // 标题行
         + `<button type="button" data-action="toggle" title="${recentCollapsed ? '展开最近对话' : '收起最近对话'}" style="border:none;background:none;color:inherit;opacity:0.55;cursor:pointer;font-size:11px;padding:0 2px;">${recentCollapsed ? '展开 ▸' : '收起 ▾'}</button></div>` // 折叠按钮
       if (!recentCollapsed) { // 折叠时不出列表
         html += items.map((item) => { // 逐行构建
           const active = item.id === current ? 'background:var(--dsw-alias-interactive-bg-active,rgba(0,0,0,0.06));' : '' // 当前会话高亮
-          const shortTitle = item.title.length > 10 ? item.title.slice(0, 10) + '…' : item.title // 前 10 字
+          const shortTitle = item.title // 标题完整显示（与其它会话一致，靠 CSS ellipsis 截断宽度）
           return `<button type="button" data-action="open" data-id="${escapeHtml(item.id)}" title="${escapeHtml(item.title)}" style="${rowBase}${active}">` // 行按钮
             + `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(shortTitle)}</span>` // 标题（截断）
             + `<span style="font-size:11px;opacity:0.5;flex:none;">${relativeTime(item.updatedAt)}</span>` // 相对时间
