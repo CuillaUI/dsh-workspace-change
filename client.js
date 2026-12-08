@@ -416,6 +416,7 @@ window.__ModuleLoader__.load({
       })
       recentContainer = container // 登记容器
       renderRecentModule() // 首次渲染
+      console.info('[dsh-workspace-change] 最近对话模块已注入工作区顶部') // 诊断日志（控制台可见）
       return true // 注入成功
     }
 
@@ -637,6 +638,41 @@ window.__ModuleLoader__.load({
      * @returns {void}
      */
     function apply(ctx) {
+      // —— "最近对话"模块（DOM 注入工作区区块最上面）——最先执行，任何前序异常不影响它 ——
+      try { // 独立容错：模块失败绝不中断插件其它功能
+        recentRenderCtx = ctx; // 捕获渲染上下文
+        const onRecentSnapshot = () => { renderRecentModule() } // 快照变化刷新渲染
+        const offRecentSessions = ctx.sessions.list.subscribe(onRecentSnapshot) // 订阅会话快照（活动刷新）
+        const offRecentWorkspaces = ctx.workspaces.list.subscribe(onRecentSnapshot) // 订阅工作区快照（归档集合变化）
+        injectRecentModule(ctx) // 立即尝试注入（容器未就绪返回 false）
+        // 自愈观察器：滚动容器晚出现（宽态延迟渲染）或被宿主重渲染移除时自动处理
+        const recentObserver = new MutationObserver(() => { // DOM 变动观察
+          if (recentContainer === null) { // 未注入：容器出现即注入
+            if (document.querySelector('[data-sidebar-scrollport]') !== null) injectRecentModule(ctx) // 锚点就绪即注入
+          } else if (!document.contains(recentContainer)) { // 已注入但被宿主清出 DOM：重注入
+            recentContainer = null // 先清登记（重注入前复位状态）
+            injectRecentModule(ctx) // 重新注入
+          }
+        })
+        recentObserver.observe(document.documentElement, { childList: true, subtree: true }) // 观察整个文档
+        // 兜底定时器：观察器之外的极端情况（3 秒内每 500ms 重试一次）
+        let injectTries = 0 // 已尝试次数
+        const injectTimer = setInterval(() => { // 重试定时器
+          if (recentContainer !== null || injectTries >= 6) { clearInterval(injectTimer); return } // 已注入或超限即停
+          injectTries += 1 // 计数
+          injectRecentModule(ctx) // 尝试注入
+        }, 500) // 500ms 间隔
+        ctx.effect(() => () => { // 插件卸载时的清理函数
+          offRecentSessions() // 退订会话快照
+          offRecentWorkspaces() // 退订工作区快照
+          recentObserver.disconnect() // 停观察器
+          clearInterval(injectTimer) // 清注入重试定时器
+          if (recentContainer !== null) recentContainer.remove() // 移除注入的模块 DOM
+          recentContainer = null // 清容器登记
+        }, 'dsh-workspace-change.recent-sessions')
+      } catch (error) { // 模块异常仅告警
+        console.warn('[dsh-workspace-change] 最近对话模块初始化失败：', error) // 诊断日志
+      }
       const onSnapshot = () => {
         if (!inputArmed) return; // 未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
         attempts = 0; // 解锁期快照有新变化，重置重试计数
@@ -685,26 +721,7 @@ window.__ModuleLoader__.load({
         locale: 'workspace-change', // 词典键
         inject: () => ({}), // 注入面为空（组件自取数据）
       }, WorkspaceSettingsDialog), 'dsh-workspace-change.dialog')
-      // —— "最近对话"模块（DOM 注入侧栏滚动容器顶部 = 工作区区块最上面，随滚动跟随）——
-      recentRenderCtx = ctx; // 捕获渲染上下文
-      const onRecentSnapshot = () => { renderRecentModule() } // 快照变化刷新渲染
-      const offRecentSessions = ctx.sessions.list.subscribe(onRecentSnapshot) // 订阅会话快照（活动刷新）
-      const offRecentWorkspaces = ctx.workspaces.list.subscribe(onRecentSnapshot) // 订阅工作区快照（归档集合变化）
-      // 注入重试：滚动容器可能晚于插件挂载（DOM 未就绪），2 秒内每 200ms 重试一次
-      let injectTries = 0 // 已尝试次数
-      const injectTimer = setInterval(() => { // 重试定时器
-        if (recentContainer !== null || injectTries >= 10) { clearInterval(injectTimer); return } // 已注入或超限即停
-        injectTries += 1 // 计数
-        injectRecentModule(ctx) // 尝试注入
-      }, 200) // 200ms 间隔
-      ctx.effect(() => () => { // 插件卸载时的清理函数
-        offRecentSessions() // 退订会话快照
-        offRecentWorkspaces() // 退订工作区快照
-        clearInterval(injectTimer) // 清注入重试定时器
-        if (recentContainer !== null) recentContainer.remove() // 移除注入的模块 DOM
-        recentContainer = null // 清容器登记
-      }, 'dsh-workspace-change.recent-sessions')
-      ctx.effect(() => () => { // 插件卸载时的清理函数
+      ctx.effect(() => () => { // 插件卸载时的清理函数（排序订阅等）
         offWorkspaces(); // 退订工作区快照
         offSessions(); // 退订会话快照
         document.removeEventListener('keydown', keydownListener); // 移除输入监听
