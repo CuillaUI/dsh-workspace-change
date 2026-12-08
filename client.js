@@ -341,6 +341,7 @@ window.__ModuleLoader__.load({
       const ctx = recentCtx // 挂载上下文（防御式：未挂载时不订阅）
       const [tick, setTick] = React.useState(0) // 响应式订阅计数（驱动重渲染）
       const [uiWorkspace, setUiWorkspace] = React.useState(undefined) // 导航服务句柄（打开会话用）
+      const [collapsed, setCollapsed] = React.useState(false) // 折叠态（收起列表）
       // 订阅会话与工作区快照（活动时刷新；服务句柄惰性解析）
       React.useEffect(() => { // 挂载：解析 uiWorkspace 服务 + 订阅两个快照
         if (ctx === null) return // 未挂载不动作
@@ -371,16 +372,23 @@ window.__ModuleLoader__.load({
         cursor: uiWorkspace !== undefined ? 'pointer' : 'default', // 有导航服务才可点
         background: active ? 'var(--dsw-alias-interactive-bg-active, rgba(0,0,0,0.06))' : 'none', // 当前会话高亮
       })
-      if (items.length === 0) return null // 无最近会话不渲染
       const currentId = sessionSnapshot?.current // 当前打开的会话（防御式：快照形状兼容）
       return React.createElement('div', { style: moduleStyle }, // 模块容器
-        React.createElement('div', { style: titleStyle }, '最近对话'), // 标题行
-        items.map((item) => React.createElement('button', { // 每行一个按钮
+        React.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } }, // 标题行（标题 + 折叠按钮）
+          React.createElement('span', { style: titleStyle }, '最近对话'), // 区块标题
+          React.createElement('button', { // 折叠按钮
+            type: 'button',
+            style: { border: 'none', background: 'none', color: 'inherit', opacity: 0.55, cursor: 'pointer', fontSize: 11, padding: '0 2px' }, // 弱化样式
+            onClick: () => { setCollapsed((v) => !v) }, // 切换折叠态
+            title: collapsed ? '展开最近对话' : '收起最近对话', // 悬停提示
+          }, collapsed ? '展开 ▸' : '收起 ▾'), // 按钮文案随状态
+        ),
+        collapsed ? null : items.map((item) => React.createElement('button', { // 折叠时隐藏列表
           key: item.id, type: 'button', style: rowStyle(item.id === currentId),
           title: item.title, // 悬停显完整标题
           onClick: () => { uiWorkspace?.openSession(item.id) }, // 打开会话（服务缺失静默）
         },
-          React.createElement('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title), // 标题（截断）
+          React.createElement('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title.length > 10 ? item.title.slice(0, 10) + '…' : item.title), // 标题（只显前 10 字）
           React.createElement('span', { style: { fontSize: 11, opacity: 0.5, flex: 'none' } }, relativeTime(item.updatedAt)), // 相对时间
         )),
       )
