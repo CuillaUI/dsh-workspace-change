@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-08 14:35(北京时间) GitHub 详情页展示图：新增 docs/images/（00-banner 功能总览封面 + 01-sidebar-recent 真实侧栏截图 + 02-recent-dialogs 最近对话特写），README 顶部与预览区引用；版本不变（纯文档资源）
 2026-12-08 14:25(北京时间) 最近对话 marquee 对齐原生速度：取证原生 TITLE_MARQUEE_PX_PER_MS=0.03px/ms（web_fetch Rows.tsx），CSS animation 改 requestAnimationFrame 匀速 scrollLeft + 两端渐隐遮罩（data-scrolled/data-clipped）+ 离开复位；版本 1.1.8 → 1.1.9
 2026-12-08 14:20(北京时间) 最近对话 hover 标题滚动：注入 marquee 样式（hover 时 5s 往返滚动露出长标题后段），对齐原生会话行 hover 体验；版本 1.1.7 → 1.1.8
 2026-12-08 14:15(北京时间) 最近对话样式对齐原生：取消行默认黑框（button 加 border:none/background:transparent），标题不再硬截前 10 字（改完整文本 + CSS ellipsis，与其它会话一致）；版本 1.1.6 → 1.1.7

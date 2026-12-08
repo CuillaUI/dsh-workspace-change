@@ -9,9 +9,17 @@ homepage: cuillaui.github.io
 
 # DSH Workspace Change
 
+![功能总览](docs/images/00-banner.png)
+
 DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整个工作区**——自动排序 + 每工作区会话默认设置 + 右键直入。
 
 社区插件，非 DeepSeek AI 官方产品。
+
+## 界面预览
+
+| 侧栏效果（最近对话 + 工作区） | 最近对话特写（最新五次，可折叠） |
+|:---:|:---:|
+| ![侧栏](docs/images/01-sidebar-recent.png) | ![最近对话](docs/images/02-recent-dialogs.png) |
 
 ## 功能
 
