@@ -88,7 +88,8 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - ✅ 用户实测成功（19:36）：`settings.json` 已存在真实配置——agent-skill 工作区 model = tianyi/TIANYI_Xing4.1-Preview（preset/permission 继承默认）——设置页 UI、载入按钮、保存路由全链路用户侧验证通过
 - ✅ G2 组内会话时间序（20:35，v1.1.0）：`sessionTargetOrder`（updatedAt 降序，未知会话沉底）+ `applySessionOrder`（组内逆序归位，经 `insertSessionBefore` 持久化——手动模式下同样强制时间序）；config 增加 `sortSessions` 开关（默认开）；tick 双维度（G1 工作区 + G2 组内会话）共享防抖与收敛判定；算法测试 11 项全过
 - ✅ P9 复审完成（20:35）：通读 client.js 全文 570 行——守卫/防抖/收敛/清理链路完整无阻塞问题；修复两处文档瑕疵（头部注释过期、行尾杂分号）；G2 写放大评估：收敛后 tick 零写操作，仅活动变化时 O(n) insertSessionBefore，与 G1 同模式可接受
-- 项目状态：**核心功能全部落地**（G1/G2/输入驱动/设置中心/模型载入/保存后切模型/右键菜单+图标），version 1.1.0 已同步 profile 副本，待重启生效
+- ✅ "最近对话"模块（13:15，v1.1.2）：`recentSessions` 纯函数（过滤 subagent/归档/blank + updatedAt 倒序 + 截断 5）+ `RecentSessionsModule`（shell.overlay，fixed 定位侧栏顶部 top:132px 工作区区块之上，折叠态随宽态隐藏）；点击经 `ctx.get('uiWorkspace').openSession(id)`（navigation.ts:195 取证的公开 Service）；零写操作不改目录归属；算法测试 15 项全过
+- 项目状态：**核心功能全部落地**（G1/G2/输入驱动/设置中心/模型载入/保存后切模型/右键菜单+图标/最近对话），version 1.1.2 已同步 profile 副本与 GitHub
 
 ## 十、下一步
 

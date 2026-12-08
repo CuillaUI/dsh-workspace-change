@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-08 13:15(北京时间) 新增"最近对话"模块（shell.overlay 自绘，fixed 定位于侧栏顶部工作区区块之上）：全局最新五次会话（过滤 subagent/归档/blank），点击经 uiWorkspace 服务打开，零写操作不改目录归属；recentSessions 纯函数 + 相对时间文案，算法测试扩至 15 项全过，版本 1.1.1 → 1.1.2，profile 副本与 GitHub 已同步（90ece4e）
 2026-12-08 13:05(北京时间) 插件 logo 对齐 dsh-download-progress：复制同款 icon.svg（蓝底白下载箭头）+ package.json files 收录，版本 1.1.0 → 1.1.1，profile 副本同步，GitHub 已推送（6db52d5）
 2026-12-07 20:20(北京时间) 修复 frontmatter YAML 解析错误（用户报错）：description_en 中半角冒号+空格破坏 YAML 映射，四份 md 冒号改破折号，逐行校验通过
 2026-12-07 20:15(北京时间) GitHub 发布完成：仓库 CuillaUI/dsh-workspace-change（公开）已创建并推送 main 分支（提交 6f49631，12 项文件全部就位，API 验证通过）；本地 .git/config 无凭据残留，token 仅经环境变量传入未落盘
