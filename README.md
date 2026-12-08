@@ -17,9 +17,7 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 
 ## 界面预览
 
-| 侧栏效果（最近对话 + 工作区） | 最近对话特写（最新五次，可折叠） |
-|:---:|:---:|
-| ![侧栏](docs/images/01-sidebar-recent.png) | ![最近对话](docs/images/02-recent-dialogs.png) |
+![五张界面截图](docs/images/03-screenshots-gallery.png)
 
 ## 功能
 
