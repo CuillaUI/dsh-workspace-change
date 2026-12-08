@@ -332,6 +332,7 @@ window.__ModuleLoader__.load({
     let recentContainer = null; // 注入的 DOM 容器（null = 未注入）
     let recentCollapsed = false; // 折叠态（收起列表）
     let recentRenderCtx = null; // 渲染用上下文（apply 时捕获）
+    let recentStyleInjected = false; // marquee 样式是否已注入
 
     /**
      * HTML 转义（标题是用户数据，防注入破坏结构）
@@ -371,8 +372,19 @@ window.__ModuleLoader__.load({
       const current = mainSessionIdOf(list) // 当前会话（高亮）
       if (items.length === 0) { recentContainer.hidden = true; return } // 无最近会话隐藏容器
       recentContainer.hidden = false // 有内容显示
+      if (recentStyleInjected === false) { // marquee 样式表只注入一次
+        const style = document.createElement('style') // 样式标签
+        style.setAttribute('data-dsh-wsc-recent-style', '') // 自标记
+        style.textContent = // 样式内容：hover 时标题横向滚动（超宽时才有可见位移）
+          '[data-dsh-wsc-recent] [data-action="open"]:hover [data-recent-title]{' // hover 选择器
+          + 'animation:wsc-marquee 5s ease-in-out infinite alternate;' // 5 秒往返滚动
+          + '}'
+          + '@keyframes wsc-marquee{0%{transform:translateX(0)}100%{transform:translateX(-40%)}}' // 关键帧（向左滚动露出后段；短标题无溢出则看不出位移）
+        document.head.appendChild(style) // 注入到 head
+        recentStyleInjected = true // 标记已注入
+      }
       const headerStyle = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;opacity:0.55;letter-spacing:0.5px;margin:0 0 4px;padding:0 10px;' // 标题行样式
-      const rowBase = 'display:flex;align-items:center;gap:6px;padding:4px 6px;margin:0 10px 2px;border:none;border-radius:6px;cursor:pointer;background:transparent;font:inherit;color:inherit;text-align:left;width:calc(100% - 20px);' // 行基础样式（border:none 取消默认黑框）
+      const rowBase = 'display:flex;align-items:center;gap:6px;padding:4px 6px;margin:0 10px 2px;border:none;border-radius:6px;cursor:pointer;background:transparent;font:inherit;color:inherit;text-align:left;width:calc(100% - 20px);overflow:hidden;' // 行基础样式（border:none 取消默认黑框；overflow:hidden 配合 marquee）
       // 组装 HTML（标题 + 折叠按钮 + 列表行）
       let html = `<div style="${headerStyle}"><span>最近对话</span>` // 标题行
         + `<button type="button" data-action="toggle" title="${recentCollapsed ? '展开最近对话' : '收起最近对话'}" style="border:none;background:none;color:inherit;opacity:0.55;cursor:pointer;font-size:11px;padding:0 2px;">${recentCollapsed ? '展开 ▸' : '收起 ▾'}</button></div>` // 折叠按钮
@@ -381,7 +393,7 @@ window.__ModuleLoader__.load({
           const active = item.id === current ? 'background:var(--dsw-alias-interactive-bg-active,rgba(0,0,0,0.06));' : '' // 当前会话高亮
           const shortTitle = item.title // 标题完整显示（与其它会话一致，靠 CSS ellipsis 截断宽度）
           return `<button type="button" data-action="open" data-id="${escapeHtml(item.id)}" title="${escapeHtml(item.title)}" style="${rowBase}${active}">` // 行按钮
-            + `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(shortTitle)}</span>` // 标题（截断）
+            + `<span data-recent-title style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(shortTitle)}</span>` // 标题（hover 时 marquee，超宽才滚）
             + `<span style="font-size:11px;opacity:0.5;flex:none;">${relativeTime(item.updatedAt)}</span>` // 相对时间
             + `</button>`
         }).join('') // 拼接行
