@@ -50,7 +50,7 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 需要 DSH `>=0.2.2-rc.5 <0.3.0-0`（Web UI + 插件支持）。
 
 ```sh
-dsh plugin --profile <profile> add dsh-workspace-change
+dsh plugin --profile web add dsh-workspace-change
 ```
 
 安装后重启 DSH（Desktop 应用完全退出再打开），浏览器硬刷新一次。
