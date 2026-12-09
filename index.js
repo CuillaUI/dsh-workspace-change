@@ -48,7 +48,7 @@ export function storeFile() {
 
 /** 空存储结构 */
 function emptyStore() {
-  return { version: STORE_VERSION, workspaces: {}, sessions: {} } // workspaces 按 canonical path 键控；sessions 为派生缓存
+  return { version: STORE_VERSION, workspaces: {}, sessions: {}, hierarchy: {} } // hierarchy：子 id → 父 id
 }
 
 /**
@@ -135,6 +135,14 @@ export function normalizeStore(raw) {
       store.sessions[sessionId] = { ...value, at } // 保留有效记录
     }
   }
+  const hierarchy = raw.hierarchy // 虚拟父子映射
+  if (hierarchy !== null && typeof hierarchy === 'object' && !Array.isArray(hierarchy)) {
+    for (const [childId, parentId] of Object.entries(hierarchy)) { // 逐条清洗
+      if (typeof childId !== 'string' || typeof parentId !== 'string') continue // 非字符串丢弃
+      if (childId === '' || parentId === '' || childId === parentId) continue // 空值/自引用丢弃
+      store.hierarchy[childId] = parentId // 保留有效映射
+    }
+  }
   return store // 返回归一化存储
 }
 
@@ -151,6 +159,78 @@ export function mayApplyValue(current, globalDefault, lastApplied) {
   if (current === globalDefault) return true // 当前就是全局默认 → 应用工作区值
   if (lastApplied !== undefined && current === lastApplied) return true // 当前是我们的上次值 → 重应用
   return false // 否则视为用户显式选择，尊重
+}
+
+/** 虚拟父子层级允许的最大深度（根算第 1 层） */
+export const MAX_HIERARCHY_DEPTH = 5
+
+/**
+ * 计算节点在层级树中的深度（根 = 1）
+ * @param {string} id 工作区 id
+ * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
+ * @returns {number} 深度；未知节点按 1（视为根）
+ */
+export function depthOf(id, hierarchy) {
+  let depth = 1 // 自身算第 1 层
+  let cursor = id // 向上游标
+  const seen = new Set() // 防御脏数据成环死循环
+  while (hierarchy[cursor] !== undefined && !seen.has(cursor)) {
+    seen.add(cursor) // 记录已访问
+    cursor = hierarchy[cursor] // 上移到父
+    depth += 1 // 层数递增
+  }
+  return depth // 返回深度
+}
+
+/**
+ * 计算节点子树的最大深度（自身算 1）
+ * @param {string} id 工作区 id
+ * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
+ * @returns {number} 子树深度；无子节点返回 1
+ */
+export function subtreeDepth(id, hierarchy) {
+  let max = 1 // 自身算 1
+  for (const child of Object.keys(hierarchy)) { // 遍历所有有父的节点
+    let cursor = child // 从候选子节点向上走
+    let layers = 1 // 候选子节点相对自身的层数
+    const seen = new Set() // 防环
+    while (hierarchy[cursor] !== undefined && !seen.has(cursor)) {
+      seen.add(cursor) // 记录
+      if (hierarchy[cursor] === id) { // 该链经过目标节点
+        max = Math.max(max, layers + 1) // 更新最大深度
+        break // 无需继续该链
+      }
+      cursor = hierarchy[cursor] // 上移
+      layers += 1 // 层数递增
+    }
+  }
+  return max // 返回子树最大深度
+}
+
+/**
+ * 校验一次层级设置是否合法
+ * @param {string} childId 子工作区 id
+ * @param {string|null} parentId 父工作区 id；null 表示解除
+ * @param {Record<string, string>} hierarchy 当前映射
+ * @param {readonly string[]} knownIds 已注册工作区 id 列表
+ * @returns {{ok: true}|{ok: false, reason: string}} 校验结果
+ */
+export function validateHierarchySet(childId, parentId, hierarchy, knownIds) {
+  if (!knownIds.includes(childId)) return { ok: false, reason: 'child-not-found' } // 子不存在
+  if (parentId === null) return { ok: true } // 解除映射无需更多校验
+  if (!knownIds.includes(parentId)) return { ok: false, reason: 'parent-not-found' } // 父不存在
+  if (childId === parentId) return { ok: false, reason: 'self-reference' } // 自引用
+  let cursor = parentId // 从目标父向上走
+  const seen = new Set() // 防环
+  while (cursor !== undefined && !seen.has(cursor)) {
+    if (cursor === childId) return { ok: false, reason: 'cycle' } // 目标父在子的子树里 → 成环
+    seen.add(cursor) // 记录
+    cursor = hierarchy[cursor] // 上移
+  }
+  const parentDepth = depthOf(parentId, hierarchy) // 目标父的深度
+  const childSpan = subtreeDepth(childId, hierarchy) // 子的子树深度
+  if (parentDepth + childSpan > MAX_HIERARCHY_DEPTH) return { ok: false, reason: 'too-deep' } // 合并超限
+  return { ok: true } // 合法
 }
 
 /**
