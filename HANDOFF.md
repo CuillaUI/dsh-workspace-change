@@ -97,3 +97,15 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 ## 十、下一步
 
 按 PLAN.md 第四节执行 P2（关键验证）→ P3（排序核心）→ P4（设置中心）→ P5（统一入口）。
+
+## 虚拟父子工作区（2026-12-10，v1.1.17）
+
+- **需求**：把已注册工作区拖成另一个工作区的子级（最多 5 层），只改显示，磁盘路径零改动
+- **数据**：`settings.json` 新增 `hierarchy: {子id: 父id}`；`normalizeStore` 清洗非字符串/自引用
+- **API**：`POST /api/workspace-change/hierarchy`，`{action:'list'}` 读、`{action:'set',childId,parentId|null}` 写；拒绝 self-reference / cycle / too-deep / child-not-found / parent-not-found
+- **纯函数**：`MAX_HIERARCHY_DEPTH=5`、`depthOf`、`subtreeDepth`、`validateHierarchySet`（index.js）；`hierarchyRows`、`hiddenByCollapse`（client.js）
+- **渲染**：`[data-slot="sidebar.workspaces"]` 内 `[data-row-key^="workspace:"]` 行按深度加 padding-left（每层 16px）+ 左边框；有子节点者插折叠箭头（点击切换整棵子树显示）
+- **拖放**：自定义 MIME `application/x-wsc-workspace` 隔离原生会话排序的 `text/plain`；dragstart 捕获阶段写入，drop 时调用 set
+- **边界**：仅原生"工作区"视图生效；"文件夹浏览"模式（workspace-browser 自绘）不生效，映射数据保留
+- **测试**：`test/hierarchy.check.mjs`（18 项：深度/子树/校验/存储归一化）、`test/sort.check.mjs` 追加 4 项层级渲染用例
+- **验收清单**：拖 DS BOT 到 agent-skill → 缩进出现 → 折叠箭头工作 → 重启保持 → workspace.json 的 path 未变 → 拖第 6 层被拒
