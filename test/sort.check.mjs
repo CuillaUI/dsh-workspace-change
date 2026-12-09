@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'; // 读取被测插件源码
 globalThis.window = { __ModuleLoader__: { load: (mod) => { globalThis.__plugin = mod; } } }; // 伪造 DSH 模块加载器
 await import('../client.js'); // 执行插件脚本，触发 load 回调
 const entry = globalThis.__plugin.factory(() => ({})); // 调用 factory 取回模块导出（含算法钩子）
-const { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions } = entry.__algo; // 取出待测纯函数
+const { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, hierarchyRows, hiddenByCollapse } = entry.__algo; // 取出待测纯函数
 
 /**
  * 按 DOM insertBefore 语义重排数组（模拟宿主工作区顺序写入）
@@ -141,6 +141,13 @@ check(recentSessions(allSessions, ['s6']).map((row) => row.id), ['s7', 's5', 's3
 check(recentSessions(allSessions, ['s6'], 3).length, 3, 'limit 参数截断生效');
 check(recentSessions({ ids: ['b'], byId: { b: { updatedAt: 1, blank: true } } }, []), [], '空白会话排除');
 check(recentSessions(undefined, []), [], '快照缺失返回空');
+
+// —— 层级渲染纯函数 ——
+const tree = { b: 'a', c: 'b', d: 'a' }; // a 有子 b、d；b 有子 c
+check(hierarchyRows(tree), { b: 2, c: 3, d: 2 }, '层级深度：b/d=2，c=3');
+check([...hiddenByCollapse(tree, new Set(['a']))].sort(), ['b', 'c', 'd'], '折叠 a 隐藏其全部后代');
+check([...hiddenByCollapse(tree, new Set(['b']))].sort(), ['c'], '折叠 b 只隐藏 c');
+check([...hiddenByCollapse(tree, new Set())], [], '无折叠不隐藏');
 
 if (failed > 0) process.exit(1); // 有失败则以非零码退出，供 CI/验收拦截
 console.log('活跃度 + 组内会话 + 最近对话算法检查全部通过'); // 全部通过时输出总结

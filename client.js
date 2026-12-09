@@ -328,6 +328,47 @@ window.__ModuleLoader__.load({
       return `${Math.floor(diff / 86_400_000)} 天前` // 更久
     }
 
+    /**
+     * 计算每个工作区的层级深度（根 = 1）
+     * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
+     * @returns {Record<string, number>} 工作区 id → 深度
+     */
+    function hierarchyRows(hierarchy) {
+      const rows = {} // 结果表
+      for (const id of Object.keys(hierarchy)) { // 每个有父的节点
+        let depth = 2 // 有父至少第 2 层
+        let cursor = hierarchy[id] // 向上游标
+        const seen = new Set([id]) // 防环
+        while (hierarchy[cursor] !== undefined && !seen.has(cursor)) {
+          seen.add(cursor) // 记录
+          depth += 1 // 层数递增
+          cursor = hierarchy[cursor] // 上移
+        }
+        rows[id] = depth // 写入深度
+      }
+      return rows // 返回
+    }
+
+    /**
+     * 计算被折叠节点隐藏的所有后代 id
+     * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
+     * @param {Set<string>} collapsed 已折叠的节点集合
+     * @returns {Set<string>} 应隐藏的工作区 id 集合
+     */
+    function hiddenByCollapse(hierarchy, collapsed) {
+      const hidden = new Set() // 结果集合
+      for (const childId of Object.keys(hierarchy)) { // 每个有父的节点
+        let cursor = hierarchy[childId] // 从其父开始向上
+        const seen = new Set([childId]) // 防环
+        while (cursor !== undefined && !seen.has(cursor)) {
+          if (collapsed.has(cursor)) { hidden.add(childId); break } // 祖先被折叠 → 隐藏
+          seen.add(cursor) // 记录
+          cursor = hierarchy[cursor] // 上移
+        }
+      }
+      return hidden // 返回
+    }
+
     // —— "最近对话"模块状态（手写 DOM，注入侧栏滚动容器顶部 = 工作区区块最上面）——
     let recentContainer = null; // 注入的 DOM 容器（null = 未注入）
     let recentCollapsed = false; // 折叠态（收起列表）
@@ -488,6 +529,81 @@ window.__ModuleLoader__.load({
       renderRecentModule() // 首次渲染
       console.info('[dsh-workspace-change] 最近对话模块已注入工作区顶部') // 诊断日志（控制台可见）
       return true // 注入成功
+    }
+
+    // —— 虚拟父子层级：状态 ——
+    let hierarchyMap = {} // 当前映射（子 id → 父 id），由 API 同步
+    let hierarchyCollapsed = new Set() // 折叠节点集合（仅本次会话）
+    let hierarchyObserver = null // 工作区树观察器
+
+    /**
+     * 从宿主拉取最新层级映射
+     * @returns {Promise<void>} 拉取完成
+     */
+    async function refreshHierarchy() {
+      try {
+        const response = await fetch('/api/workspace-change/hierarchy', { // 查询路由
+          method: 'POST',
+          headers: { 'content-type': 'application/json' }, // JSON 头
+          body: JSON.stringify({ action: 'list' }), // 只读动作
+        })
+        const body = await response.json() // 解析外壳
+        if (body.ok !== false && body.value?.hierarchy !== undefined) hierarchyMap = body.value.hierarchy // 更新映射
+      } catch { /* 网络失败保留旧映射 */ }
+    }
+
+    /**
+     * 把层级样式应用到原生工作区行（缩进 + 折叠箭头 + 折叠隐藏）
+     * @returns {void}
+     */
+    function applyHierarchyDom() {
+      const treeRoot = document.querySelector('[data-slot="sidebar.workspaces"]') // 工作区区域
+      if (treeRoot === null) return // 未渲染
+      const depths = hierarchyRows(hierarchyMap) // 各节点深度
+      const hidden = hiddenByCollapse(hierarchyMap, hierarchyCollapsed) // 应隐藏节点
+      const rows = treeRoot.querySelectorAll('[data-row-key^="workspace:"]') // 所有工作区行
+      for (const row of rows) {
+        const key = row.getAttribute('data-row-key') ?? '' // 行标记
+        const id = key.slice('workspace:'.length) // 提取工作区 id
+        const depth = depths[id] ?? 1 // 深度（根为 1）
+        const indent = (depth - 1) * 16 // 缩进像素
+        row.style.paddingLeft = indent > 0 ? `${indent}px` : '' // 应用缩进
+        row.style.borderLeft = indent > 0 ? '2px solid var(--dsw-alias-border-l3,#d0d7de)' : '' // 层级竖线
+        if (hidden.has(id)) row.style.display = 'none' // 折叠时隐藏
+        else row.style.display = '' // 否则显示
+        const hasChildren = Object.values(hierarchyMap).includes(id) // 是否是某个节点的父
+        const existing = row.querySelector('[data-wsc-collapse]') // 已有箭头
+        if (hasChildren === false) { existing?.remove(); continue } // 无子移除箭头
+        if (existing !== null) { // 有子：更新箭头
+          existing.textContent = hierarchyCollapsed.has(id) ? '▸' : '▾' // 状态字形
+          continue // 已存在不重复插入
+        }
+        const arrow = document.createElement('span') // 新建箭头
+        arrow.setAttribute('data-wsc-collapse', id) // 标记目标 id
+        arrow.textContent = hierarchyCollapsed.has(id) ? '▸' : '▾' // 初始字形
+        arrow.style.cssText = 'cursor:pointer;margin-right:4px;opacity:0.6;font-size:10px;' // 样式
+        arrow.addEventListener('click', (event) => { // 点击切换折叠
+          event.stopPropagation() // 不触发原生展开/收起
+          event.preventDefault() // 不触发导航
+          if (hierarchyCollapsed.has(id)) hierarchyCollapsed.delete(id) // 展开
+          else hierarchyCollapsed.add(id) // 折叠
+          applyHierarchyDom() // 重新应用
+        })
+        row.insertBefore(arrow, row.firstChild) // 插到行首
+      }
+    }
+
+    /**
+     * 启动层级渲染：拉映射 + 观察工作区树变动
+     * @returns {void}
+     */
+    function mountHierarchy() {
+      void refreshHierarchy().then(() => { applyHierarchyDom() }) // 首次拉取并渲染
+      const target = document.querySelector('[data-slot="sidebar.workspaces"]') // 观察根
+      if (target === null) return // 未就绪（由重试定时器兜底）
+      if (hierarchyObserver !== null) return // 已挂载避免重复观察
+      hierarchyObserver = new MutationObserver(() => { applyHierarchyDom() }) // 树变动即重新应用
+      hierarchyObserver.observe(target, { childList: true, subtree: true }) // 深度观察
     }
 
     /** cordis 依赖的服务名：工作区/会话（排序与最近列表）、槽位（设置页与对话框）、右键菜单（菜单贡献） */
@@ -743,6 +859,29 @@ window.__ModuleLoader__.load({
       } catch (error) { // 模块异常仅告警
         console.warn('[dsh-workspace-change] 最近对话模块初始化失败：', error) // 诊断日志
       }
+      // —— 虚拟父子层级：启动渲染（工作区树可能晚就绪，靠重试兜底）——
+      try {
+        mountHierarchy() // 首次挂载（拿到观察根则开始观察）
+        let hierarchyTries = 0 // 已重试次数
+        const hierarchyTimer = setInterval(() => { // 重试定时器
+          const ready = document.querySelector('[data-slot="sidebar.workspaces"]') !== null // 区域是否就绪
+          if ((ready && hierarchyObserver !== null) || hierarchyTries >= 15) { // 已挂载或超限
+            clearInterval(hierarchyTimer) // 停止重试
+            return
+          }
+          hierarchyTries += 1 // 计数
+          mountHierarchy() // 再尝试挂载
+          if (ready) applyHierarchyDom() // 就绪则补一次渲染
+        }, 200) // 200ms 间隔
+        ctx.effect(() => () => { // 卸载清理
+          clearInterval(hierarchyTimer) // 清定时器
+          hierarchyObserver?.disconnect() // 停观察
+          hierarchyObserver = null // 复位
+          for (const el of document.querySelectorAll('[data-wsc-collapse]')) el.remove() // 移除注入箭头
+        }, 'dsh-workspace-change.hierarchy')
+      } catch (error) { // 模块异常仅告警
+        console.warn('[dsh-workspace-change] 层级模块初始化失败：', error) // 诊断日志
+      }
       const onSnapshot = () => {
         if (!inputArmed) return; // 未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
         attempts = 0; // 解锁期快照有新变化，重置重试计数
@@ -801,6 +940,6 @@ window.__ModuleLoader__.load({
       // 菜单贡献与 overlay 条目的注销由各自的 ctx.effect / slots.inject 生命周期托管
     }
 
-    return { apply, inject, __algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions } }; // 交还模块契约；__algo 仅供离线算法检查
+    return { apply, inject, __algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, hierarchyRows, hiddenByCollapse } }; // 交还模块契约；__algo 仅供离线算法检查
   },
 });
