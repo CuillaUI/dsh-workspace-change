@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-09 08:35(北京时间) npm 发布完成（1.1.12，已验证 latest=1.1.12、tarball HTTP 200、integrity 在位，无需网页批准自动生效）；新增 RELEASE.md 固化发版流程（本地改→npm publish→GitHub push 三处同步，各市场自动跟进）；版本 1.1.12 → 1.1.13
 2026-12-09 08:05(北京时间) npm 发布准备：package.json 补 publishConfig（public）+ 版本 1.1.11 → 1.1.12；README 安装命令改为 npm 单行 dsh plugin --profile web add dsh-workspace-change；VERSION 同步。待 npm 登录后执行 npm publish
 2026-12-09 07:58(北京时间) README 末尾补 dsh-plugin.org 强制授权声明（"This project authorizes DSH Plugin..."），满足自动扫描收录硬要求；版本 1.1.10 → 1.1.11
 2026-12-09 07:50(北京时间) 按 awesome-dsh-plugin 收录要求改造：package.json 补 repository 字段（npm 包与仓库自动关联）、files 增收 icon-256.png 与 screenshots.json；新增 screenshots.json（市场详情页截图顺序）；新增 submission/CuillaUI__dsh-workspace-change.yml 投稿文件（category=usage，中英描述与代码一致、以句号结尾，icon 指向 GitHub 位图）；生成 icon-256.png（市场 tile 只收位图，SVG 会被拒）；版本 1.1.9 → 1.1.10
