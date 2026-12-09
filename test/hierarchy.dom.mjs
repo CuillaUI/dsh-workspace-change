@@ -1,0 +1,133 @@
+/**
+ * 虚拟父子层级 DOM 冒烟（可选：需要本机装有 jsdom，缺省自动跳过）
+ * 用 jsdom 拼出 DSH 原生工作区树结构，验证缩进/折叠/顺序/解除，以及"渲染不自激"
+ * 运行：node test/hierarchy.dom.mjs
+ * 说明：jsdom 不在本包依赖里，可用 npm i -g jsdom 或在本仓库外临时安装后设置 NODE_PATH
+ */
+import { readFileSync, writeFileSync } from 'node:fs' // 读写文件
+import { tmpdir } from 'node:os' // 临时目录
+import { join } from 'node:path' // 路径拼接
+import { pathToFileURL } from 'node:url' // ESM 导入用 URL
+
+let JSDOM // 延迟加载：缺 jsdom 时整份测试跳过
+try {
+  if (process.env.WSC_JSDOM === undefined) ({ JSDOM } = await import('jsdom')) // 常规：仓库内装有 jsdom
+  else { // 仓库外临时安装：从指定 jsdom 目录用 CJS 方式加载
+    const { createRequire } = await import('node:module')
+    JSDOM = createRequire(join(process.env.WSC_JSDOM, 'package.json'))('.').JSDOM
+  }
+} catch (error) {
+  console.log(`跳过：未安装 jsdom（npm i --no-save jsdom，或用 WSC_JSDOM 指向 jsdom 目录）：${error instanceof Error ? error.message : String(error)}`)
+  process.exit(0)
+}
+
+const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8') // 读真实客户端源码
+const hooked = source // 注入测试钩子（只加计数与少量导出，逻辑不动）
+  .replace('let hierarchyMap = {} // 当前映射', 'let hierarchyApplyCount = 0 // 测试计数\r\n    let hierarchyMap = {} // 当前映射')
+  .replace(
+    /function applyHierarchyNow\(\) \{\r?\n(\s+)const tree/,
+    (match, indent) => `function applyHierarchyNow() {\r\n${indent}hierarchyApplyCount += 1 // 测试计数\r\n${indent}const tree`,
+  )
+  .replace(
+    '__algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler }',
+    '__algo: { mount: mountHierarchy, applyNow: applyHierarchyNow, setMap: (value) => { hierarchyMap = value }, applyCount: () => hierarchyApplyCount }',
+  )
+if (!hooked.includes('hierarchyApplyCount += 1')) throw new Error('测试钩子未注入：client.js 结构变了，请同步更新本测试')
+const copyPath = join(tmpdir(), `wsc-client-dom-${process.pid}.mjs`) // 临时副本
+writeFileSync(copyPath, hooked) // 写出
+
+const dom = new JSDOM(`<!doctype html><html><head></head><body>
+  <div data-slot="sidebar.workspaces">
+    <div role="tree" id="tree">
+      <div class="groupSection" style="--dsh-workspace-indent:0px">
+        <span class="anchor"><div data-row-key="workspace:ws1" role="treeitem"><span>folder</span></div></span>
+        <div data-row-key="session:s1" role="treeitem"></div>
+      </div>
+      <div class="groupSection" style="--dsh-workspace-indent:0px">
+        <span class="anchor"><div data-row-key="workspace:ws2" role="treeitem"><span>folder</span></div></span>
+        <div data-row-key="session:s2" role="treeitem"></div>
+      </div>
+      <div class="groupSection" style="--dsh-workspace-indent:0px">
+        <span class="anchor"><div data-row-key="workspace:ws3" role="treeitem"><span>folder</span></div></span>
+      </div>
+    </div>
+  </div>
+</body></html>`, { pretendToBeVisual: true, url: 'http://localhost/' })
+
+globalThis.window = dom.window // 浏览器全局
+globalThis.document = dom.window.document
+globalThis.MutationObserver = dom.window.MutationObserver
+globalThis.Element = dom.window.Element
+globalThis.Node = dom.window.Node
+const rafQueue = [] // 手动帧队列：调度完全可控
+globalThis.requestAnimationFrame = (callback) => { rafQueue.push(callback); return rafQueue.length } // 自建 rAF
+const drain = () => { let runs = 0; while (rafQueue.length > 0) { rafQueue.shift()(); runs += 1 } return runs } // 执行所有排队帧
+globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value: { hierarchy: {} } }) }) // 假后端
+dom.window.__ModuleLoader__ = { load: (mod) => { globalThis.__plugin = mod } } // 假模块加载器
+
+await import(pathToFileURL(copyPath).href) // 执行客户端脚本
+
+const algo = globalThis.__plugin.factory(() => ({})).__algo // 取测试钩子
+let failed = 0 // 失败计数
+/**
+ * 断言相等
+ * @param {unknown} actual 实际值
+ * @param {unknown} expected 期望值
+ * @param {string} label 用例名
+ * @returns {void}
+ */
+function check(actual, expected, label) {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected) // 序列化比对
+  if (!ok) { failed += 1; console.error(`✗ ${label}`, { actual, expected }) } // 失败记录
+  else console.log(`✓ ${label}`) // 通过
+}
+
+const tree = document.getElementById('tree') // 树容器
+const sectionOf = (id) => document.querySelector(`[data-row-key="workspace:${id}"]`).parentElement.parentElement // 区块
+const rowOf = (id) => document.querySelector(`[data-row-key="workspace:${id}"]`) // 行
+
+algo.mount() // 挂载
+check(drain(), 1, '挂载后排一帧')
+check(algo.applyCount(), 1, '挂载后执行一轮渲染')
+check(rafQueue.length, 0, '渲染不会自己再排队（不自激）')
+
+algo.setMap({ ws2: 'ws1' }) // ws2 成为 ws1 的子级
+algo.applyNow() // 跑一轮
+check(sectionOf('ws1').style.getPropertyValue('--dsh-wsc-indent'), '0px', '根工作区额外缩进 0px')
+check(sectionOf('ws2').style.getPropertyValue('--dsh-wsc-indent'), '12px', '子工作区额外缩进 12px')
+check(sectionOf('ws3').style.getPropertyValue('--dsh-wsc-indent'), '0px', '无关系工作区缩进 0px')
+check(tree.style.display, 'flex', '有层级时树改为 flex 列布局')
+check(sectionOf('ws1').style.order, '0', '父级排 0')
+check(sectionOf('ws2').style.order, '1', '子级紧跟父级排 1')
+check(sectionOf('ws3').style.order, '2', '其余工作区顺延')
+check(rowOf('ws1').querySelector('[data-wsc-collapse]') !== null, true, '父级出现折叠箭头')
+check(rowOf('ws2').querySelector('[data-wsc-collapse]'), null, '无子级不插箭头')
+check(document.querySelectorAll('style[data-wsc-style]').length, 1, '样式只注入一次')
+
+const click = (id) => { rowOf(id).querySelector('[data-wsc-collapse]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })) } // 点箭头
+click('ws1') // 折叠
+check(sectionOf('ws2').style.display, 'none', '折叠父级隐藏子级区块（含其会话行）')
+check(rowOf('ws1').querySelector('[data-wsc-collapse]').textContent, '▸', '箭头切到折叠态字形')
+check(sectionOf('ws3').style.display, '', '无关区块不受影响')
+click('ws1') // 展开
+check(sectionOf('ws2').style.display, '', '展开后子级区块恢复')
+
+algo.setMap({}) // 解除全部关系
+algo.applyNow()
+check(tree.style.display, '', '无层级时树恢复原布局')
+check(sectionOf('ws1').style.order, '', '无层级时清掉 order')
+check(document.querySelectorAll('[data-wsc-collapse]').length, 0, '无层级时移除所有箭头')
+
+algo.setMap({ ws2: 'ws1' }) // 恢复一段关系，验证 React 重渲染后的自愈
+algo.applyNow()
+const before = algo.applyCount() // 计数基线
+tree.appendChild(document.createElement('div')) // 模拟 React 插入节点
+await new Promise((resolve) => { setTimeout(resolve, 30) }) // 等观察器送达
+check(rafQueue.length, 1, '结构变动只排一帧')
+check(drain(), 1, '结构变动后执行一轮')
+check(algo.applyCount() - before, 1, '结构变动只触发一轮渲染')
+check(rafQueue.length, 0, '这一轮渲染没有再次排队（不会死循环）')
+check(sectionOf('ws2').style.getPropertyValue('--dsh-wsc-indent'), '12px', '结构变动后缩进仍正确')
+
+if (failed > 0) process.exit(1) // 有失败非零退出
+console.log('DOM 冒烟全部通过')

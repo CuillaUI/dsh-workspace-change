@@ -109,3 +109,17 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **边界**：仅原生"工作区"视图生效；"文件夹浏览"模式（workspace-browser 自绘）不生效，映射数据保留
 - **测试**：`test/hierarchy.check.mjs`（18 项：深度/子树/校验/存储归一化）、`test/sort.check.mjs` 追加 4 项层级渲染用例
 - **验收清单**：拖 DS BOT 到 agent-skill → 缩进出现 → 折叠箭头工作 → 重启保持 → workspace.json 的 path 未变 → 拖第 6 层被拒
+
+## 虚拟父子工作区修复（2026-12-10，v1.1.18）
+
+- **事故**：v1.1.17 装进 `C:\Users\zuime\.dsh\profiles\desktop\node_modules\dsh-workspace-change` 后，DSH 启动一直停在载入界面
+- **根因**：观察器回调里同步写 DOM —— `MutationObserver`（childList+subtree）→ `applyHierarchyDom()` 里 `insertBefore` 箭头 / 写 `textContent` → 又产生 childList 记录 → 微任务级无限重绘，主线程被占满，载入界面画不出来
+- **修复要点**：
+  1. 观察器只 `scheduler.request()`；帧级合并（`createFrameScheduler`），一帧最多一轮
+  2. 渲染前 `observer.disconnect()`、渲染后 `observe()`，自身写入不会再触发自己
+  3. 缩进改为注入 `[data-row-key^="workspace:"],[data-row-key^="session:"]` 规则 + 插件自有变量 `--dsh-wsc-indent`，不碰 React 管的 `--dsh-workspace-indent`；变量始终显式写（含 `0px`）以压住自定义属性继承
+  4. 层级顺序用 CSS `order`（容器临时 `display:flex;flex-direction:column`），**绝不移动 DOM 节点**（移动会与 React 兄弟节点失配，`insertBefore` 抛 `NotFoundError`）
+  5. 折叠隐藏整个区块（`row.parentElement` 上溯到树或 `role="group"` 的块），子级会话一并隐藏
+  6. 解除关系改为右键"移出父工作区"（原"拖到自己身上"实际无法完成）
+- **回归测试**：`test/hierarchy.check.mjs` 追加客户端用例（映射清洗、深度、折叠隐藏、显示顺序、调度器合并/顺延/flush），共 42 项
+- **新增踩坑记录**：改本插件版本必须同时更新仓库和 profile 里 `node_modules` 的拷贝（profile 用 `file:D:/Programs/agent-skill/dsh-workspace-change`，pnpm hoisted 复制一份）；回退时两处都要换，否则重启仍加载旧代码

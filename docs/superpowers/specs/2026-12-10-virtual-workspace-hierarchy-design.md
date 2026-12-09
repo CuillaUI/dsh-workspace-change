@@ -105,3 +105,21 @@ homepage: cuillaui.github.io
 1. ✅ 设计路线：虚拟父子映射（只改显示，不动磁盘路径）
 2. ✅ 多层：最多 5 层（见 3.1/3.2 校验与限制）
 3. ✅ 视图范围：先做原生"工作区"视图；"文件夹浏览"模式暂不生效，映射数据保留，切回原生视图即恢复
+
+## 7. 实现修订（2026-12-10，v1.1.18）
+
+1.1.17 的首版实现在本机把 DSH 卡在载入界面，原因是**渲染器自己的 DOM 写入又触发自己的观察器**：`MutationObserver`（childList + subtree）回调里直接 `applyHierarchyDom()`，而该函数会 `insertBefore` 折叠箭头、写 `textContent`，每次写入都产生新的 childList 记录 → 微任务级无限重绘，主线程被独占，载入界面再也画不出来。
+
+修订后的实现（v1.1.18）：
+
+| 项 | 1.1.17（坏） | 1.1.18（现） |
+|---|---|---|
+| 观察器回调 | 直接 `applyHierarchyDom()` | 只 `scheduler.request()`；帧级合并，一帧最多跑一轮 |
+| 自身写入 | 会再次触发观察器 | 写入前 `observer.disconnect()`，写完 `observe()` |
+| 缩进 | 直接改行 `paddingLeft` | 注入一条 `[data-row-key^="workspace:"]` 规则，在原生 padding 表达式后追加插件变量 `--dsh-wsc-indent`（与 React 管的 `--dsh-workspace-indent` 解耦） |
+| 显示顺序 | 不处理（子级留在原位置） | 容器临时 `display:flex; flex-direction:column` + 逐块 `order`，**不移动 DOM 节点**（移动会让 React 的兄弟节点失配并抛 `NotFoundError`） |
+| 折叠隐藏 | 只隐藏行，子级会话仍显示 | 隐藏整个区块（含其会话行） |
+| 解除关系 | 拖到自己身上（实际做不到） | 右键菜单"移出父工作区" |
+| 变量继承 | —— | `--dsh-wsc-indent` 始终显式写（含 `0px`），否则原生子级会继承父区块的额外缩进 |
+
+回归测试：`test/hierarchy.check.mjs` 覆盖深度、折叠隐藏、显示顺序、映射清洗，以及"50 次请求合并为 1 帧、执行中再请求顺延下一帧"的调度器用例。

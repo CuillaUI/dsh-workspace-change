@@ -142,12 +142,7 @@ check(recentSessions(allSessions, ['s6'], 3).length, 3, 'limit 参数截断生�
 check(recentSessions({ ids: ['b'], byId: { b: { updatedAt: 1, blank: true } } }, []), [], '空白会话排除');
 check(recentSessions(undefined, []), [], '快照缺失返回空');
 
-// —— 层级渲染纯函数 ——
-const tree = { b: 'a', c: 'b', d: 'a' }; // a 有子 b、d；b 有子 c
-check(hierarchyRows(tree), { b: 2, c: 3, d: 2 }, '层级深度：b/d=2，c=3');
-check([...hiddenByCollapse(tree, new Set(['a']))].sort(), ['b', 'c', 'd'], '折叠 a 隐藏其全部后代');
-check([...hiddenByCollapse(tree, new Set(['b']))].sort(), ['c'], '折叠 b 只隐藏 c');
-check([...hiddenByCollapse(tree, new Set())], [], '无折叠不隐藏');
+// 层级渲染的纯函数用例已集中到 test/hierarchy.check.mjs（深度/折叠/顺序/调度器）
 
 if (failed > 0) process.exit(1); // 有失败则以非零码退出，供 CI/验收拦截
 console.log('活跃度 + 组内会话 + 最近对话算法检查全部通过'); // 全部通过时输出总结

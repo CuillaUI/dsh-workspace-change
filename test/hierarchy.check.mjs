@@ -56,5 +56,44 @@ check(empty.hierarchy, {}, '空存储含 hierarchy 字段')
 const dirty = mod.normalizeStore({ hierarchy: { a: 'b', c: 123, d: null } }) // 脏数据
 check(dirty.hierarchy, { a: 'b' }, 'hierarchy 只保留字符串值')
 
+// —— 客户端半：纯函数与帧调度（伪造模块加载器取出 __algo）——
+globalThis.window = { __ModuleLoader__: { load: (loaded) => { globalThis.__pluginClient = loaded } } } // 伪造 DSH 客户端模块加载器
+await import('../client.js') // 执行客户端脚本，触发 load 回调
+const clientEntry = globalThis.__pluginClient.factory(() => ({})) // 取回模块导出
+const { normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler } = clientEntry.__algo // 待测纯函数
+
+check(normalizeHierarchy({ a: 'b', c: 123, d: null, e: 'e', '': 'b' }), { a: 'b' }, '客户端：映射清洗只留合法字符串且去自引用')
+check(normalizeHierarchy(null), {}, '客户端：非对象映射归一为空')
+
+const depths = hierarchyDepths({ b: 'a', c: 'b' }, ['a', 'b', 'c']) // 三层链
+check([...depths.entries()], [['a', 1], ['b', 2], ['c', 3]], '客户端：深度按父链计算')
+const orphan = hierarchyDepths({ z: 'not-rendered' }, ['z']) // 父不在场
+check([...orphan.entries()], [['z', 1]], '客户端：父不在场时按根处理')
+
+check([...hiddenByCollapse({ b: 'a', c: 'b' }, new Set(['a']))], ['b', 'c'], '客户端：折叠根隐藏整棵子树')
+check([...hiddenByCollapse({ b: 'a', c: 'b' }, new Set(['b']))], ['c'], '客户端：折叠中间节点只隐藏其下')
+check([...hiddenByCollapse({ b: 'a' }, new Set())], [], '客户端：无折叠不隐藏')
+
+check(hierarchyOrder(['a', 'x', 'b'], { b: 'a' }), ['a', 'b', 'x'], '客户端：子级紧跟父级，其它保持原序')
+check(hierarchyOrder(['p', 'c1', 'x', 'c2'], { c1: 'p', c2: 'c1' }), ['p', 'c1', 'c2', 'x'], '客户端：多级链按父→子→孙排列')
+check(hierarchyOrder(['a', 'b'], { a: 'b', b: 'a' }), ['a', 'b'], '客户端：成环数据不丢节点不死循环')
+
+// —— 帧调度器：一帧只跑一次，跑完再请求顺延到下一帧（卡死回归用例）——
+const frames = [] // 待执行帧
+let runs = 0 // 实际执行次数
+const scheduler = createFrameScheduler((callback) => { frames.push(callback) }, () => { runs += 1 }) // 注入假帧
+for (let index = 0; index < 50; index += 1) scheduler.request() // 连续请求 50 次
+check(frames.length, 1, '调度器：50 次请求合并为 1 帧')
+frames.shift()() // 执行这一帧
+check(runs, 1, '调度器：本帧只执行一次')
+scheduler.request() // 执行后再请求
+check(frames.length, 1, '调度器：执行后可再次排队')
+scheduler.flush() // 立即执行
+check(runs, 2, '调度器：flush 立即执行一次')
+frames.shift()() // 已撤销的那一帧到点后被丢弃
+check(runs, 2, '调度器：flush 后到达的旧帧不再重复执行')
+scheduler.flush() // 没有排队时也要立即执行（点击折叠箭头依赖这个语义）
+check(runs, 3, '调度器：无排队时 flush 也执行一次')
+
 if (failed > 0) process.exit(1) // 有失败非零退出
 console.log('层级纯函数检查全部通过')
