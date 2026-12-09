@@ -1,14 +1,15 @@
 ---
 display_name: DSH 工作区统一设置插件
 display_name_en: DSH Workspace Change
-description_zh: DSH 工作区插件：按活跃度自动排序（工作区与组内会话）、每工作区会话默认设置（模式/权限/模型+推理力度）、右键菜单直入设置
-description_en: A DSH workspace plugin — activity-based auto-sorting (workspaces and in-group sessions), per-workspace session defaults (mode / permission / model + reasoning effort), and a right-click menu shortcut into settings
+description_zh: DSH 工作区插件：按活跃度自动排序工作区与会话，支持每工作区默认设置与右键设置入口。
+description_en: Sorts DSH workspaces and sessions by activity, with per-workspace defaults and a right-click settings shortcut.
 author: CuillaUI
 homepage: cuillaui.github.io
 ---
 
 # CHANGELOG
 
+2026-12-09 08:45(北京时间) 精简四份 md 的 frontmatter 描述（中英各一句，marketplace 友好，供发布脚本自动生成投稿文案）；版本 1.1.13 → 1.1.14
 2026-12-09 08:35(北京时间) npm 发布完成（1.1.12，已验证 latest=1.1.12、tarball HTTP 200、integrity 在位，无需网页批准自动生效）；新增 RELEASE.md 固化发版流程（本地改→npm publish→GitHub push 三处同步，各市场自动跟进）；版本 1.1.12 → 1.1.13
 2026-12-09 08:05(北京时间) npm 发布准备：package.json 补 publishConfig（public）+ 版本 1.1.11 → 1.1.12；README 安装命令改为 npm 单行 dsh plugin --profile web add dsh-workspace-change；VERSION 同步。待 npm 登录后执行 npm publish
 2026-12-09 07:58(北京时间) README 末尾补 dsh-plugin.org 强制授权声明（"This project authorizes DSH Plugin..."），满足自动扫描收录硬要求；版本 1.1.10 → 1.1.11
