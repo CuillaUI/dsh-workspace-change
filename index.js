@@ -794,6 +794,27 @@ export function apply(ctx) {
       const switched = await applyModelToLiveSessions(workspace.path, normalized.model) // 已打开会话强制切模型
       return { catalog: await buildCatalog(), applied, switched } // 返回新目录与应用计数
     }
+    if (method === 'hierarchy') { // 虚拟父子映射读写
+      const request = payload !== null && typeof payload === 'object' ? payload : {} // 容错
+      const action = typeof request.action === 'string' ? request.action : 'list' // 动作
+      const data = await store() // 当前存储
+      if (action === 'list') return { hierarchy: { ...data.hierarchy }, maxDepth: MAX_HIERARCHY_DEPTH } // 只读返回
+      if (action !== 'set') throw new ApiError('bad-request', `unknown hierarchy action "${action}"`) // 未知动作
+      const childId = typeof request.childId === 'string' ? request.childId.trim() : '' // 子 id
+      if (childId === '') throw new ApiError('bad-request', 'childId is required') // 必填
+      const rawParent = request.parentId // 原始父 id
+      const parentId = rawParent === null || rawParent === undefined || String(rawParent).trim() === ''
+        ? null
+        : String(rawParent).trim() // 父 id（空 = 解除）
+      const registry = ctx.get('workspaceRegistry') // 注册表
+      const knownIds = (registry?.list?.() ?? []).map((row) => String(row.id)) // 已注册工作区 id
+      const verdict = validateHierarchySet(childId, parentId, data.hierarchy, knownIds) // 校验
+      if (verdict.ok === false) throw new ApiError(verdict.reason, `cannot set hierarchy: ${verdict.reason}`) // 拒绝
+      if (parentId === null) delete data.hierarchy[childId] // 解除映射
+      else data.hierarchy[childId] = parentId // 写入映射
+      await persist() // 落盘
+      return { hierarchy: { ...data.hierarchy }, maxDepth: MAX_HIERARCHY_DEPTH } // 返回最新映射
+    }
     if (method === 'load-models') { // 载入某 provider 的可用模型（绕过 Host 生成级目录的惰性）
       const request = payload !== null && typeof payload === 'object' ? payload : {} // 容错
       const provider = typeof request.provider === 'string' ? request.provider.trim() : '' // provider 名
@@ -826,6 +847,7 @@ export function apply(ctx) {
     { method: 'catalog', path: `${API_PREFIX}/catalog` },
     { method: 'save', path: `${API_PREFIX}/save` },
     { method: 'load-models', path: `${API_PREFIX}/load-models` },
+    { method: 'hierarchy', path: `${API_PREFIX}/hierarchy` },
   ]
   const connection = ctx.get('connection') // 连接服务
   if (connection?.fetch?.register !== undefined) { // 优先连接级 fetch 注册
