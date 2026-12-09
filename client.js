@@ -606,6 +606,79 @@ window.__ModuleLoader__.load({
       hierarchyObserver.observe(target, { childList: true, subtree: true }) // 深度观察
     }
 
+    /** 拖放使用的自定义 MIME（隔离原生会话排序使用的 text/plain） */
+    const HIERARCHY_MIME = 'application/x-wsc-workspace'
+
+    /**
+     * 调用 API 设置父子关系并刷新显示
+     * @param {string} childId 子工作区 id
+     * @param {string} parentId 父工作区 id
+     * @returns {Promise<void>} 完成
+     */
+    async function setHierarchy(childId, parentId) {
+      try {
+        const response = await fetch('/api/workspace-change/hierarchy', { // 设置路由
+          method: 'POST',
+          headers: { 'content-type': 'application/json' }, // JSON 头
+          body: JSON.stringify({
+            action: 'set',
+            childId,
+            parentId: childId === parentId ? null : parentId, // 拖到自己身上 = 解除
+          }),
+        })
+        const body = await response.json() // 解析外壳
+        if (body.ok === false) { // 被拒绝（成环/超 5 层/未知 id）
+          console.warn('[dsh-workspace-change] 层级设置被拒绝：', body.error?.code, body.error?.message) // 诊断
+          return // 不改映射
+        }
+        hierarchyMap = body.value.hierarchy ?? hierarchyMap // 更新映射
+        applyHierarchyDom() // 立即重绘
+      } catch (error) {
+        console.warn('[dsh-workspace-change] 层级设置失败：', error) // 诊断
+      }
+    }
+
+    /**
+     * 给工作区树绑定拖放：拖子行到父行即建立层级（自定义 MIME 隔离原生拖放）
+     * @returns {void}
+     */
+    function bindHierarchyDrag() {
+      const treeRoot = document.querySelector('[data-slot="sidebar.workspaces"]') // 工作区区域
+      if (treeRoot === null) return // 未渲染
+      if (treeRoot.dataset.wscDragBound === '1') return // 已绑定，避免重复监听
+      treeRoot.dataset.wscDragBound = '1' // 标记已绑定
+      treeRoot.addEventListener('dragstart', (event) => { // 捕获阶段先于原生
+        const row = event.target?.closest?.('[data-row-key^="workspace:"]') // 找到工作区行
+        if (row === null || row === undefined) return // 不是工作区行
+        const id = (row.getAttribute('data-row-key') ?? '').slice('workspace:'.length) // 工作区 id
+        if (id === '') return // 无 id 不处理
+        event.dataTransfer?.setData(HIERARCHY_MIME, id) // 写入自定义 MIME（原生读不到）
+        event.dataTransfer?.setData('text/plain', '') // 清空原生通道，避免被当成会话拖动
+      }, true)
+      treeRoot.addEventListener('dragover', (event) => { // 悬停高亮
+        const row = event.target?.closest?.('[data-row-key^="workspace:"]') // 目标行
+        if (row === null || row === undefined) return // 非目标
+        if (!event.dataTransfer?.types?.includes(HIERARCHY_MIME)) return // 不是我们的拖动
+        event.preventDefault() // 允许 drop
+        row.style.outline = '2px dashed var(--dsw-alias-state-business-primary,#3975ea)' // 高亮
+      }, true)
+      treeRoot.addEventListener('dragleave', (event) => { // 离开取消高亮
+        const row = event.target?.closest?.('[data-row-key^="workspace:"]') // 目标行
+        if (row !== null && row !== undefined) row.style.outline = '' // 取消高亮
+      }, true)
+      treeRoot.addEventListener('drop', (event) => { // 放下即建立层级
+        const row = event.target?.closest?.('[data-row-key^="workspace:"]') // 目标行
+        if (row === null || row === undefined) return // 非目标
+        const childId = event.dataTransfer?.getData(HIERARCHY_MIME) ?? '' // 读子 id
+        if (childId === '') return // 不是我们的拖动
+        event.preventDefault() // 阻止原生处理
+        event.stopPropagation() // 阻止冒泡
+        row.style.outline = '' // 取消高亮
+        const parentId = (row.getAttribute('data-row-key') ?? '').slice('workspace:'.length) // 父 id
+        void setHierarchy(childId, parentId) // 异步设置
+      }, true)
+    }
+
     /** cordis 依赖的服务名：工作区/会话（排序与最近列表）、槽位（设置页与对话框）、右键菜单（菜单贡献） */
     const inject = ['workspaces', 'sessions', 'slots', 'contextMenus'];
 
@@ -872,7 +945,9 @@ window.__ModuleLoader__.load({
           hierarchyTries += 1 // 计数
           mountHierarchy() // 再尝试挂载
           if (ready) applyHierarchyDom() // 就绪则补一次渲染
+          bindHierarchyDrag() // 绑定拖放（挂载后即可用）
         }, 200) // 200ms 间隔
+        bindHierarchyDrag() // 立即尝试绑定一次拖放
         ctx.effect(() => () => { // 卸载清理
           clearInterval(hierarchyTimer) // 清定时器
           hierarchyObserver?.disconnect() // 停观察
