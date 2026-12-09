@@ -1,0 +1,107 @@
+---
+display_name: DSH 工作区统一设置插件
+display_name_en: DSH Workspace Change
+description_zh: DSH 工作区插件：按活跃度自动排序、每工作区会话设置、最近对话、虚拟父子工作区层级（只改显示不动磁盘路径）
+description_en: A DSH workspace plugin: activity-based auto-sorting, per-workspace session defaults, recent dialogs, and a virtual parent-child workspace hierarchy (display-only, no disk path changes)
+author: CuillaUI
+homepage: cuillaui.github.io
+---
+
+# 设计文档：虚拟父子工作区（路线 B）
+
+日期：2026-12-10
+状态：**已确认（2026-12-10），进入实现规划**
+
+## 0. 已确认决策
+
+| # | 决策 | 结论 |
+|---|---|---|
+| 1 | 实现路线 | 路线 B：虚拟父子映射（只改显示，不动磁盘路径） |
+| 2 | 层级深度 | 最多 **5 层**（不是单层） |
+| 3 | 视图范围 | **先只做原生"工作区"视图**；"文件夹浏览"模式暂不支持（用户已确认可接受，后续按需再加） |
+
+## 1. 需求
+
+用户要把一个**已注册工作区**（例：DS BOT）用鼠标拖放到另一个工作区（例：agent-skill）里，作为其**虚拟子工作区**。
+
+**硬约束**：
+1. 只改变工作区树里的**显示结构**；
+2. **绝不改动磁盘真实路径**（DS BOT 的 path、sessionIds、会话日志、文件目录全部原样）；
+3. 关系持久化，重启 DSH 后保留；
+4. 可逆：删除映射即恢复原状。
+
+## 2. 取证结论
+
+| 事实 | 证据 |
+|---|---|
+| 原生工作区是扁平注册 | `dsh-workspace/src/index.ts`：state 只有 `workspaceIds` 顺序数组 + records `{path, sessionIds}` |
+| 原生树按磁盘路径派生 | `dsh-client-ui-workspace/src/client/tree.ts:629` `owningParentFolder()`：只有子路径真实在父路径下才显示父子 |
+| 原生无虚拟父子 API | 命令只有 `insertBefore`（显示顺序）/ `insertSessionBefore`（区内会话顺序） |
+| 工作区行有稳定 DOM 标记 | `Rows.tsx:298` `data-row-key="workspace:<group.key>"`，`role="treeitem"` |
+| 原生行已 draggable | `Rows.tsx:303` `draggable={drag !== undefined}`——原生拖放用于会话排序，需隔离，不能复用它的 drop 语义 |
+
+## 3. 架构设计
+
+### 3.1 数据层：虚拟父子映射（新增）
+
+在插件宿主存储 `~/.dsh/storages/workspace-change/settings.json` 增加节点：
+
+```json
+{
+  "hierarchy": {
+    "<childWorkspaceId>": "<parentWorkspaceId>"
+  }
+}
+```
+
+- key = 子工作区 id，value = 父工作区 id
+- **支持最多 5 层父子关系**（例如 L1 父 → L2 子 → L3 子 → L4 子 → L5 子；第 6 层拖放会被拒绝并提示）
+- 新增 API：`POST /api/workspace-change/hierarchy`，方法 `set`（childId, parentId|null）/ `list`
+- 校验：
+  ① childId/parentId 都是已注册工作区；
+  ② 不允许自引用；
+  ③ **环检测**：沿 parent 链向上走，若遇到 childId 自己则拒绝（防止 A→B→C→A）；
+  ④ **深度检测**：set 前先算 childId 现有子树深度 + parentId 所在链的深度，合并后 > 5 层则拒绝（防止把一棵 3 层子树拖到另一棵 3 层树下变成 6 层）；
+  ⑤ parentId=null 表示解除该节点的直接父子关系（其子树整体保持原结构，成为独立树根）；
+  ⑥ 一个父可有多个子，一个子只有一个父（树结构，非图）。
+
+### 3.2 显示层：DOM 注入 + MutationObserver（复用"最近对话"先例）
+
+注入脚本常驻监听侧栏会话树（`[data-slot="sidebar.workspaces"] [role="tree"]`），每次 DOM 变动后执行 `applyHierarchy()`：
+
+1. 遍历 `[data-row-key^="workspace:"]` 行，读出每个工作区 id；
+2. 对每个有映射的子工作区行，按其**层级深度**加缩进（每层约 16px，最多 5 层 = 80px）+ 左侧层级竖线；层级 = 沿 parent 链走到根的节点数；
+3. 每行行首插入一个折叠箭头（▾/▸）：点击切换该节点**整棵子树**的显示/隐藏（折叠只影响视觉，不改原生 expanded 状态，避免冲突）；
+4. 对可作为放置目标的工作区行加"放置目标"样式钩子：拖动经过时高亮边框；拖放时若目标深度 + 源子树深度 > 5，高亮变红并拒绝 drop；
+5. 标记已处理的行（`data-wsc-hierarchy="applied"`）避免重复处理，原生重渲染后标记消失会自动重新应用。
+
+### 3.3 交互层：拖放（隔离原生）
+
+- **源**：子工作区行——监听 `dragstart`，`event.dataTransfer.setData('application/x-wsc-workspace', childId)`，同时 `event.stopPropagation()` 阻止原生会话排序处理器读到这个 drag；
+- **目标**：父工作区行——监听 `dragover`（`preventDefault` 允许 drop）+ `drop`（读取自定义 MIME 里的 childId，调 `/hierarchy` set API，成功后触发 applyHierarchy）；
+- **隔离**：只用自定义 MIME type，原生会话 drag 用的是 `text/plain`，两者互不干扰；若 event 里没有我们的 MIME，不拦截；
+- **视觉**：拖动中目标行加虚线高亮；drop 完成闪烁一下确认。
+
+### 3.4 约束与边界
+
+1. **只影响"分组方式 = 工作区/工作区树"两种原生视图**（行有 `data-row-key="workspace:"`）；"文件夹浏览"/"列表"等由 workspace-browser 插件自绘，不在范围（视图选项切过去时映射仍在，切回来生效）；
+2. **纯视觉层级**：子工作区的会话仍挂在它自己的 workspace 下——DS BOT 的会话不会因为拖到 agent-skill 下就变成 agent-skill 的会话（这正是"虚拟"的语义，也是"不改真实路径"的必然结果）；
+3. **折叠状态**只在当前会话内记忆（不做持久化），与原生展开状态独立；
+4. **拖放冲突**：如果原生 workspace 行的拖放占用了 `dragstart` 且 stopPropagation 不够，退化方案——在子工作区行的菜单/悬停区加一个小"归入…"按钮（点击弹出父工作区选择），仍满足"改结构不改路径"，只是不是纯拖放。这个退化方案在 spike 阶段验证。
+
+## 4. 测试
+
+- 纯函数单测：映射校验（自引用/环/解除/**深度上限 5 层**、子树深度计算、合并深度拒绝）、DOM 选择器匹配（模拟 data-row-key）、层级计算（5 层链）
+- 实景验收：本机把 DS BOT 拖到 agent-skill 下 → 显示缩进层级 → 重启 DSH 后保持 → 删除映射后恢复 → 磁盘路径全程不变（对比 workspace.json 的 path 字段）
+- 回归：G1/G2 排序、最近对话、设置中心、右键菜单全部不受影响
+
+## 5. 版本与文件
+
+- 版本：从当前 1.1.9 起，本次改动最终版本按规则递增
+- 改动文件：`index.js`（hierarchy API + 存储）、`client.js`（DOM 注入 + 拖放）、`test/*.mjs`（纯函数）、README/HANDOFF/CHANGELOG
+
+## 6. 已确认的取舍（原待确认项）
+
+1. ✅ 设计路线：虚拟父子映射（只改显示，不动磁盘路径）
+2. ✅ 多层：最多 5 层（见 3.1/3.2 校验与限制）
+3. ✅ 视图范围：先做原生"工作区"视图；"文件夹浏览"模式暂不生效，映射数据保留，切回原生视图即恢复

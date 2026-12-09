@@ -9,6 +9,8 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-09 13:56(北京时间) 中英 README 安装段补 GitHub 源安装可选命令（github:CuillaUI/dsh-workspace-change）；版本 1.1.15 → 1.1.16；按约定本轮暂不发布
+2026-12-09 08:56(北京时间) 新增 README.en.md 英文版（frontmatter 英文描述，正文忠实翻译，含中文文档互链）；版本 1.1.14 → 1.1.15；按用户要求本轮暂不发布，留待下次一并提交发布
 2026-12-09 08:45(北京时间) 精简四份 md 的 frontmatter 描述（中英各一句，marketplace 友好，供发布脚本自动生成投稿文案）；版本 1.1.13 → 1.1.14
 2026-12-09 08:35(北京时间) npm 发布完成（1.1.12，已验证 latest=1.1.12、tarball HTTP 200、integrity 在位，无需网页批准自动生效）；新增 RELEASE.md 固化发版流程（本地改→npm publish→GitHub push 三处同步，各市场自动跟进）；版本 1.1.12 → 1.1.13
 2026-12-09 08:05(北京时间) npm 发布准备：package.json 补 publishConfig（public）+ 版本 1.1.11 → 1.1.12；README 安装命令改为 npm 单行 dsh plugin --profile web add dsh-workspace-change；VERSION 同步。待 npm 登录后执行 npm publish

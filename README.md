@@ -15,6 +15,8 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 
 社区插件，非 DeepSeek AI 官方产品。
 
+[English](README.en.md)
+
 ## 界面预览
 
 ![五张界面截图](docs/images/03-screenshots-gallery.png)
@@ -51,6 +53,12 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 
 ```sh
 dsh plugin --profile web add dsh-workspace-change
+```
+
+从 GitHub 源码安装（可选，无需 npm 包）：
+
+```sh
+dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 ```
 
 安装后重启 DSH（Desktop 应用完全退出再打开），浏览器硬刷新一次。
