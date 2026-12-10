@@ -41,8 +41,8 @@ const dom = new JSDOM(`<!doctype html><html><head></head><body>
     <div role="tree" id="tree">
       <div class="groupSection" style="--dsh-workspace-indent:0px">
         <span class="anchor"><div data-row-key="workspace:ws1" role="treeitem" aria-expanded="false"><span>folder</span></div></span>
-        <div data-row-key="session:s1" role="treeitem"></div>
-        <div data-row-key="session:s3" role="treeitem"></div>
+        <span class="hover"><div data-row-key="session:s1" role="treeitem"></div></span>
+        <span class="hover"><div data-row-key="session:s3" role="treeitem"></div></span>
         <div data-row-key="overflow:ws1"></div>
       </div>
       <div class="groupSection" style="--dsh-workspace-indent:0px">
@@ -142,7 +142,7 @@ check(sectionOf('ws2').style.getPropertyValue('--dsh-wsc-indent'), '12px', '结�
 
 // —— 虚拟文件夹：文件夹头、顺序、折叠、删除 ——
 algo.setMap({}) // 先关掉层级，避免干扰顺序断言
-algo.setFolders({ f1: { id: 'f1', workspaceId: 'ws1', name: '归档', createdAt: '2026-10-01T00:00:00.000Z' } }, { s3: 'f1' }) // 建一个文件夹，s3 放进去
+algo.setFolders({ f1: { id: 'f1', workspaceId: 'ws1', name: '归档', createdAt: '2026-10-01T00:00:00.000Z', parentId: null } }, { s3: 'f1' }) // 建一个文件夹，s3 放进去
 algo.applyNow()
 const section1 = sectionOf('ws1') // ws1 区块
 const header1 = section1.querySelector('[data-wsc-folder-header="f1"]') // 文件夹头行
@@ -151,23 +151,45 @@ check(header1.querySelector('[data-wsc-folder-name]').textContent, '归档', '�
 check(header1.querySelector('[data-wsc-folder-count]').textContent, '1', '文件夹显示会话数')
 check(section1.style.display, 'flex', '有文件夹时区块改为 flex（order 才生效）')
 check(header1.style.order, '1', '文件夹排在区块头行之后')
-check(document.querySelector('[data-row-key="session:s3"]').style.order, '2', '归组会话紧跟其文件夹')
-check(document.querySelector('[data-row-key="session:s1"]').style.order, '3', '未归组会话排在文件夹之后')
+check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.order, '2', '归组会话紧跟其文件夹（order 写在包裹 span 上）')
+check(document.querySelector('[data-row-key="session:s1"]').parentElement.style.order, '3', '未归组会话排在文件夹之后')
 check(document.querySelector('[data-row-key="overflow:ws1"]').style.order, '4', '“显示更多会话”按钮排最后')
 
 algo.collapse('f1') // 折叠文件夹
 algo.applyNow()
-check(document.querySelector('[data-row-key="session:s3"]').style.display, 'none', '折叠文件夹隐藏其会话')
+check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, 'none', '折叠文件夹隐藏其会话（display 写在包裹 span 上）')
 check(header1.querySelector('[data-wsc-folder-chevron]').textContent, '▸', '折叠字形切换为收起')
 algo.expand('f1') // 展开
 algo.applyNow()
-check(document.querySelector('[data-row-key="session:s3"]').style.display, '', '展开后会话恢复显示')
+check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, '', '展开后会话恢复显示')
 
 algo.setFolders({}, {}) // 删除全部文件夹
 algo.applyNow()
 check(section1.querySelectorAll('[data-wsc-folder-header]').length, 0, '删除后移除文件夹头行')
 check(section1.style.display, '', '无文件夹时区块恢复原生布局')
-check(document.querySelector('[data-row-key="session:s3"]').style.display, '', '删除后会话 display 还原')
+check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, '', '删除后会话 display 还原')
+
+// —— 嵌套文件夹：子文件夹跟随父级、缩进、折叠隐藏 ——
+algo.setFolders({
+  f1: { id: 'f1', workspaceId: 'ws1', name: '父', createdAt: '2026-10-01T00:00:00.000Z', parentId: null },
+  f2: { id: 'f2', workspaceId: 'ws1', name: '子', createdAt: '2026-10-02T00:00:00.000Z', parentId: 'f1' },
+}, { s1: 'f1', s3: 'f2' })
+algo.applyNow()
+const parentHeader = section1.querySelector('[data-wsc-folder-header="f1"]')
+const childHeader = section1.querySelector('[data-wsc-folder-header="f2"]')
+check(childHeader !== null, true, '子文件夹头渲染出来')
+check(parentHeader.style.order, '1', '父文件夹排在前面')
+check(Number(childHeader.style.order) === Number(parentHeader.style.order) + 2, true, '子文件夹紧跟父文件夹（间隔父的会话 s1）')
+check(childHeader.style.getPropertyValue('--dsh-wsc-indent'), '12px', '子文件夹缩进 12px')
+check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.order, String(Number(childHeader.style.order) + 1), '子文件夹的会话紧跟其后')
+
+algo.collapse('f1') // 折叠父文件夹
+algo.applyNow()
+check(childHeader.style.display, 'none', '折叠父文件夹后子文件夹头隐藏')
+check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, 'none', '折叠父文件夹后子文件夹会话隐藏')
+algo.expand('f1')
+algo.applyNow()
+check(childHeader.style.display, '', '展开父文件夹后子文件夹头恢复')
 
 if (failed > 0) process.exit(1) // 有失败非零退出
 console.log('DOM 冒烟全部通过')

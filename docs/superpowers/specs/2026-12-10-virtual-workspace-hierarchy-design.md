@@ -149,3 +149,14 @@ homepage: cuillaui.github.io
 **交互**：拖会话用自定义 MIME `application/x-wsc-session`，与原生会话排序（`text/plain`）隔离，不阻断原生排序；文件夹头点击折叠、双击改名（内联 input）、悬停 ✕ 删除；会话拖回工作区头 = 移出。观察器新增的写入仍遵守"只在调度器里写、写入前 disconnect"。
 
 **测试**：`test/folders.check.mjs`（宿主清洗 + 客户端顺序/隐藏纯函数）；`test/hierarchy.dom.mjs` 增加文件夹相关的 DOM 断言。
+
+## 9. 文件夹修复与嵌套（v1.1.22）
+
+| 问题 | 根因 | 修复 |
+|---|---|---|
+| 拖会话进文件夹无效 | DSH 的会话/工作区行外有一层 `<span>`（HoverCard），`order`/`display` 必须写在直接子项上；写在 `[data-row-key]` 行上无效 | `directItemOf()` 上溯到直接子项，排序与隐藏都写 span |
+| 右键文件夹应建在其下 | 只有工作区级"新建文件夹"菜单 | 文件夹头右键 + 悬停 ＋ 按钮；`createFolder(workspaceId, parentId)`；宿主校验父/深度 ≤ 5 |
+| 子文件夹跟随折叠 | 原 `hidden` 只含会话 | `folderLayout` 新增 `hiddenFolders`（祖先折叠 → 隐藏子文件夹头）；子文件夹头按深度缩进 12px |
+| 删除父文件夹 | —— | 子文件夹 `parentId` 置 null 提升顶层；只清指向被删文件夹的会话归属 |
+
+数据新增 `folders[id].parentId`（`normalizeStore` 清洗自引用/成环/跨工作区）。

@@ -60,7 +60,8 @@ Community plugin, not an official DeepSeek AI product.
 
 - Right-click a workspace row → **New folder**: it starts in rename mode (Enter saves, Esc cancels; double-click the name later to rename).
 - Drag a session row **onto a folder header** to put it in that folder; drag it back onto the **workspace header** to take it out.
-- Click a folder header to collapse/expand its sessions; hover the header and click **✕** to delete the folder (this only dissolves the grouping — **no session is ever deleted**).
+- **Nested folders**: right-click a folder header (or hover and click **＋**) to create a subfolder under it, up to 5 levels; subfolders indent by depth and collapse with their parent.
+- Click a folder header to collapse/expand its sessions (subfolders collapse too); hover the header and click **✕** to delete the folder (this only dissolves the grouping — **no session is ever deleted**, subfolders are promoted to top level).
 - Display-only grouping: a session's cwd, its directory on disk and its logs never change (DSH has no API to change a session's working directory, so this plugin does not pretend to move folders).
 
 ## Installation

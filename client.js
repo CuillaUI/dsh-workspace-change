@@ -428,12 +428,13 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 清洗文件夹表：只保留 id、所属工作区、名字都合法的条目
+     * 清洗文件夹表：只保留 id、所属工作区、名字都合法的条目，并清洗 parentId
+     * parentId 非法（自引用/成环/跨工作区）时退回顶层 null
      * @param {unknown} raw 原始表
-     * @returns {Record<string, {id: string, workspaceId: string, name: string, createdAt: string}>} 干净表
+     * @returns {Record<string, {id: string, workspaceId: string, name: string, createdAt: string, parentId: string|null}>} 干净表
      */
     function normalizeFolders(raw) {
-      const clean = {} // 结果
+      const clean = {} // 第一遍：清洗字段
       if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return clean // 非对象直接空
       for (const [folderId, value] of Object.entries(raw)) { // 逐条清洗
         if (folderId === '' || value === null || typeof value !== 'object') continue // 坏记录丢弃
@@ -445,7 +446,24 @@ window.__ModuleLoader__.load({
           workspaceId, // 所属工作区
           name, // 显示名
           createdAt: typeof value.createdAt === 'string' ? value.createdAt : '', // 排序时间
+          parentId: null, // 第二遍再清洗
         }
+      }
+      for (const [folderId, folder] of Object.entries(clean)) { // 第二遍：清洗父子关系
+        const rawParent = raw[folderId]?.parentId // 原始父 id
+        if (typeof rawParent !== 'string' || rawParent === '' || rawParent === folderId) continue // 非法/自引用 → 顶层
+        const parent = clean[rawParent] // 查父（已被第一遍清洗过字段）
+        if (parent === undefined || parent.workspaceId !== folder.workspaceId) continue // 父不存在/跨工作区 → 顶层
+        let cursor = rawParent // 从父向上走查环
+        const seen = new Set([folderId]) // 防环
+        while (cursor !== null && cursor !== undefined && !seen.has(cursor)) {
+          if (cursor === folderId) break // 成环 → 放弃
+          seen.add(cursor) // 记录
+          cursor = clean[cursor]?.parentId ?? null // 上溯（注意：clean 中父的 parentId 可能还没清洗，用 raw 更准）
+          if (cursor !== null && cursor !== undefined && clean[cursor] === undefined) break // 链断了
+        }
+        if (cursor !== null && cursor !== undefined && seen.has(cursor) && cursor === folderId) continue // 成环 → 顶层
+        folder.parentId = rawParent // 合法父子
       }
       return clean // 返回
     }
@@ -468,9 +486,9 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 计算一个工作区区块里文件夹与会话的显示顺序
-     * 布局：文件夹（按创建顺序）各自紧跟自己的会话，未归组会话排最后
-     * @param {{id: string}[]} folders 该工作区的文件夹（已排序）
+     * 计算一个工作区区块里文件夹与会话的显示顺序（支持文件夹嵌套）
+     * 布局：根文件夹按创建顺序，每个文件夹后紧跟其子文件夹（递归）与该文件夹的会话，未归组会话排最后
+     * @param {{id: string, parentId?: string|null}[]} folders 该工作区的文件夹（已排序）
      * @param {readonly string[]} sessionIds 会话 id（原生顺序）
      * @param {Record<string, string>} assign 会话 id → 文件夹 id
      * @param {Set<string>} collapsed 已折叠的文件夹
@@ -488,17 +506,35 @@ window.__ModuleLoader__.load({
           else bucket.push(sessionId) // 追加
         } else rest.push(sessionId) // 未归组
       }
+      const childrenOf = new Map() // 父文件夹 id → 子文件夹列表
+      const roots = [] // 顶层文件夹
+      for (const folder of folders) { // 分类父子
+        const parent = folder.parentId // 父 id
+        if (parent !== null && parent !== undefined && known.has(parent) && parent !== folder.id) {
+          const bucket = childrenOf.get(parent) // 取子列表
+          if (bucket === undefined) childrenOf.set(parent, [folder]) // 首次建桶
+          else bucket.push(folder) // 追加
+        } else roots.push(folder) // 顶层
+      }
       const order = [] // 显示序列
       const hidden = new Set() // 折叠隐藏的会话
-      for (const folder of folders) { // 逐文件夹展开
+      const hiddenFolders = new Set() // 折叠隐藏的文件夹头（祖先被折叠）
+      const emit = (folder, ancestorHidden) => { // 递归展开一个文件夹及其子树
         order.push(`folder:${folder.id}`) // 文件夹头
-        for (const sessionId of byFolder.get(folder.id) ?? []) { // 其下会话
+        const selfHidden = ancestorHidden || collapsed.has(folder.id) // 自身或祖先折叠 → 隐藏子树
+        if (ancestorHidden) hiddenFolders.add(folder.id) // 祖先折叠 → 隐藏该文件夹头
+        for (const sessionId of byFolder.get(folder.id) ?? []) { // 该文件夹下的会话
           order.push(`session:${sessionId}`) // 会话
-          if (collapsed.has(folder.id)) hidden.add(sessionId) // 折叠则隐藏
+          if (selfHidden) hidden.add(sessionId) // 折叠则隐藏
         }
+        for (const child of childrenOf.get(folder.id) ?? []) emit(child, selfHidden) // 递归子文件夹
+      }
+      for (const folder of roots) emit(folder, false) // 从顶层展开
+      for (const folder of folders) { // 成环兜底：漏掉的文件夹也输出
+        if (!order.includes(`folder:${folder.id}`)) emit(folder, false) // 补上
       }
       for (const sessionId of rest) order.push(`session:${sessionId}`) // 未归组排最后
-      return { order, hidden } // 返回
+      return { order, hidden, hiddenFolders } // 返回
     }
 
     /**
@@ -511,7 +547,7 @@ window.__ModuleLoader__.load({
     function createFrameScheduler(scheduleFrame, run) {
       let pending = false // 是否已排队
       const fire = () => { // 到帧执行
-        if (!pending) return // 已被 flush 抢先执行过：这次帧回调作废
+        if (!pending) return // 已被 flush 或兜底定时器抢先执行：这次回调作废
         pending = false // 先复位，执行中的再调度会重新排队
         run() // 执行工作
       }
@@ -520,10 +556,12 @@ window.__ModuleLoader__.load({
           if (pending) return // 已排队则合并
           pending = true // 标记排队
           scheduleFrame(fire) // 排到下一帧
+          setTimeout(fire, 250) // 兜底：窗口被最小化/后台时 rAF 可能暂停，用定时器保证最终一定重绘
         },
         flush: () => { // 立即执行（用户交互后要立刻看到结果）
-          if (!pending) run() // 没有排队也要立即执行（例如用户点折叠箭头）
-          else { pending = false; run() } // 有排队则撤销排队后执行
+          if (!pending) { run(); return } // 没有排队也要立即执行
+          pending = false // 撤销排队
+          run() // 执行
         },
       }
     }
@@ -733,6 +771,7 @@ window.__ModuleLoader__.load({
         '[data-wsc-folder-icon]::before{content:"";position:absolute;left:0;top:-3px;width:6px;height:3px;background:currentColor;border-radius:2px 2px 0 0;}', // 文件夹标签页
         '[data-wsc-folder-header] [data-wsc-folder-delete]{opacity:0;transition:opacity 120ms;}', // 删除按钮默认隐藏
         '[data-wsc-folder-header]:hover [data-wsc-folder-delete]{opacity:0.75;}', // 悬停显示删除
+        '[data-wsc-folder-header]:hover [data-wsc-folder-add]{opacity:0.75;}', // 悬停显示新建子文件夹
       ].join('') // 合并成一条样式
       document.head.append(style) // 注入
     }
@@ -918,12 +957,17 @@ window.__ModuleLoader__.load({
       const count = document.createElement('span') // 会话数
       count.setAttribute('data-wsc-folder-count', '') // 标记
       count.style.cssText = 'opacity:0.55;font-size:11px;' // 弱化
+      const add = document.createElement('span') // 新建子文件夹按钮
+      add.setAttribute('data-wsc-folder-add', '') // 标记
+      add.textContent = '＋' // 加号
+      add.setAttribute('title', '在此文件夹下新建子文件夹') // 提示
+      add.style.cssText = 'padding:0 4px;font-size:11px;opacity:0;transition:opacity 120ms;' // 悬停显示
       const remove = document.createElement('span') // 删除按钮
       remove.setAttribute('data-wsc-folder-delete', '') // 标记
       remove.textContent = '✕' // 叉号
       remove.setAttribute('title', '删除文件夹（会话回到未分组）') // 提示
       remove.style.cssText = 'padding:0 4px;font-size:10px;' // 小号
-      header.append(chevron, icon, name, count, remove) // 组装
+      header.append(chevron, icon, name, count, add, remove) // 组装
       return header // 返回
     }
 
@@ -948,10 +992,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 取元素在容器里的"直接子项"：DSH 会给行套一层 span（HoverCard），order/display 必须写在直接子项上
+     * @param {HTMLElement} container 容器（工作区区块）
+     * @param {HTMLElement} element 行或任意后代
+     * @returns {HTMLElement|null} 直接子项；不在容器内返回 null
+     */
+    function directItemOf(container, element) {
+      let node = element // 从目标向上找
+      while (node !== null && node.parentElement !== container) node = node.parentElement // 直到父就是容器
+      return node // 找不到时 node 为 null
+    }
+
+    /**
      * 渲染一个工作区区块里的文件夹与会话归属
+     * 会话行外层还有 span 包裹，所以排序与隐藏都作用在"直接子项"上
      * @param {{ id: string, section: HTMLElement, row: HTMLElement }} entry 工作区区块
      * @param {{id: string, name: string}[]} folders 该工作区的文件夹（按创建顺序）
-     * @returns {void}
+     * @returns {boolean} 该区块是否需要 flex（order 才生效）
      */
     function renderWorkspaceFolders(entry, folders) {
       const section = entry.section // 区块
@@ -961,12 +1018,21 @@ window.__ModuleLoader__.load({
         const id = el.getAttribute('data-wsc-folder-header') // 标记
         if (id !== null) headers.set(id, el) // 记录
       }
-      const sessionRows = children.filter((el) => (el.getAttribute('data-row-key') ?? '').startsWith('session:')) // 会话行
+      const sessionIds = [] // 会话 id（原生顺序）
+      const itemBySession = new Map() // 会话 id → 直接子项
+      for (const row of section.querySelectorAll('[data-row-key^="session:"]')) { // 区块内所有会话行
+        const sessionId = (row.getAttribute('data-row-key') ?? '').slice('session:'.length) // 会话 id
+        if (sessionId === '') continue // 异常跳过
+        const item = directItemOf(section, row) // 取直接子项
+        if (item === null || itemBySession.has(sessionId)) continue // 不在本级或重复
+        sessionIds.push(sessionId) // 记录顺序
+        itemBySession.set(sessionId, item) // 记录元素
+      }
       if (folders.length === 0) { // 没有文件夹：还原成原生布局
         for (const el of headers.values()) el.remove() // 移除头行
         if (section.style.flexDirection !== '') section.style.flexDirection = '' // 还原方向
         for (const el of Array.from(section.children)) if (el.style.order !== '') el.style.removeProperty('order') // 清 order
-        for (const row of sessionRows) if (row.style.display !== '') row.style.removeProperty('display') // 清折叠隐藏
+        for (const item of new Set(itemBySession.values())) if (item.style.display !== '') item.style.removeProperty('display') // 清折叠隐藏
         return false // 不需要 flex
       }
       if (section.style.flexDirection !== 'column') section.style.flexDirection = 'column' // 纵向排列（display 由层级渲染统一决定）
@@ -976,14 +1042,13 @@ window.__ModuleLoader__.load({
         el.remove() // 移除
         headers.delete(id) // 出表
       }
-      const sessionIds = sessionRows.map((row) => (row.getAttribute('data-row-key') ?? '').slice('session:'.length)) // 会话 id
-      const rowBySession = new Map(sessionRows.map((row) => [(row.getAttribute('data-row-key') ?? '').slice('session:'.length), row])) // id → 行
-      const { order, hidden } = folderLayout(folders, sessionIds, sessionFolderMap, folderCollapsed) // 计算顺序与隐藏
+      const { order, hidden, hiddenFolders } = folderLayout(folders, sessionIds, sessionFolderMap, folderCollapsed) // 计算顺序与隐藏
       const counts = new Map(folders.map((folder) => [folder.id, 0])) // 计数初始化
       for (const sessionId of sessionIds) { // 统计各文件夹的会话数
         const folderId = sessionFolderMap[sessionId] // 归属
         if (folderId !== undefined && counts.has(folderId)) counts.set(folderId, (counts.get(folderId) ?? 0) + 1) // 累加
       }
+      const folderById = new Map(folders.map((folder) => [folder.id, folder])) // id → 文件夹
       for (const folder of folders) { // 确保头行存在并更新
         let header = headers.get(folder.id) // 已有头行
         if (header === undefined) { // 需要新建
@@ -992,26 +1057,37 @@ window.__ModuleLoader__.load({
           headers.set(folder.id, header) // 记录
         }
         updateFolderHeader(header, folder, counts.get(folder.id) ?? 0, folderCollapsed) // 更新内容
+        let depth = 1 // 层级（根 = 1）
+        for (let cursor = folder.parentId; cursor !== null && cursor !== undefined && folderById.has(cursor) && depth < 6;) { // 沿父链上溯
+          depth += 1 // 层数递增
+          cursor = folderById.get(cursor).parentId // 上移
+        }
+        const indent = `${(depth - 1) * 12}px` // 每层缩进 12px（与原生工作区树一致）
+        if (header.style.getPropertyValue('--dsh-wsc-indent') !== indent) header.style.setProperty('--dsh-wsc-indent', indent) // 只在变化时写
+        const want = hiddenFolders.has(folder.id) ? 'none' : '' // 祖先折叠 → 隐藏子文件夹头
+        if (header.style.display !== want) header.style.display = want // 只在变化时写
       }
-      const sequence = [entry.row] // 工作区头行第一
+      const workspaceItem = directItemOf(section, entry.row) ?? entry.row // 工作区头行的直接子项
+      const sequence = [workspaceItem] // 工作区头行第一
       const group = children.find((el) => el.getAttribute('role') === 'group') // 原生子工作区容器
       if (group !== undefined) sequence.push(group) // 紧随其后
       for (const key of order) { // 文件夹块 + 会话
         const element = key.startsWith('folder:')
           ? headers.get(key.slice('folder:'.length))
-          : rowBySession.get(key.slice('session:'.length)) // 取元素
+          : itemBySession.get(key.slice('session:'.length)) // 取元素
         if (element !== undefined) sequence.push(element) // 收集
       }
-      const overflow = children.find((el) => (el.getAttribute('data-row-key') ?? '').startsWith('overflow:')) // "显示更多会话"按钮
-      if (overflow !== undefined) sequence.push(overflow) // 放最后
+      const overflowRow = section.querySelector('[data-row-key^="overflow:"]') // "显示更多会话"按钮
+      const overflowItem = overflowRow === null ? null : directItemOf(section, overflowRow) // 其直接子项
+      if (overflowItem !== null) sequence.push(overflowItem) // 放最后
       for (const el of Array.from(section.children)) if (!sequence.includes(el)) sequence.push(el) // 兜底：没排到的追加
       sequence.forEach((el, index) => { // 逐个写 order
         const value = String(index) // 目标序号
         if (el.style.order !== value) el.style.order = value // 只在变化时写
       })
-      for (const [sessionId, row] of rowBySession) { // 折叠隐藏
+      for (const [sessionId, item] of itemBySession) { // 折叠隐藏
         const want = hidden.has(sessionId) ? 'none' : '' // 目标 display
-        if (row.style.display !== want) row.style.display = want // 只在变化时写
+        if (item.style.display !== want) item.style.display = want // 只在变化时写
       }
       return true // 需要 flex（order 才生效）
     }
@@ -1087,13 +1163,14 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 在某个工作区下新建文件夹，并立刻进入改名
+     * 在某个工作区或某个文件夹下新建文件夹，并立刻进入改名
      * @param {string} workspaceId 工作区 id
+     * @param {string|null} parentId 父文件夹 id（null = 建在工作区顶层）
      * @returns {Promise<void>} 完成
      */
-    async function createFolder(workspaceId) {
+    async function createFolder(workspaceId, parentId = null) {
       const before = new Set(Object.keys(folderMap)) // 记录已有 id
-      if (!await folderApi('create', { workspaceId })) return // 失败即止
+      if (!await folderApi('create', { workspaceId, parentId })) return // 失败即止
       const created = Object.keys(folderMap).find((id) => !before.has(id)) // 找出新建的那个
       hierarchyScheduler.flush() // 先渲染出文件夹头
       if (created !== undefined) beginFolderRename(created) // 直接进入改名
@@ -1146,11 +1223,13 @@ window.__ModuleLoader__.load({
       input.value = folder.name // 初始值
       input.style.cssText = 'flex:1;min-width:0;font:inherit;font-size:12px;padding:1px 4px;border:1px solid var(--dsw-alias-border-l3,#d0d7de);border-radius:4px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;' // 与行内风格一致
       const finish = (save) => { // 收尾
-        if (!input.isConnected) return // 已经结束
-        header.dataset.wscEditing = '' // 解除标记
+        if (header.dataset.wscEditing !== '1') return // 已经结束（避免 blur 与回车重复触发）
+        header.dataset.wscEditing = '' // 先解除标记
         const value = input.value // 读新值
-        nameEl.textContent = folder.name // 先还原，成功后由渲染更新
-        input.replaceWith(nameEl) // 换回文本
+        if (input.parentElement !== null) { // 输入框还在 DOM 里才换回文本（渲染可能已重建头行）
+          nameEl.textContent = folder.name // 先还原，成功后由渲染更新
+          input.replaceWith(nameEl) // 换回文本
+        }
         if (save) void renameFolder(folderId, value) // 保存
         else hierarchyScheduler.request() // 取消则重绘还原
       }
@@ -1366,8 +1445,11 @@ window.__ModuleLoader__.load({
         event.stopPropagation() // 不冒泡到原生
         const folderId = folderIdOf(header) // 文件夹 id
         if (folderId === '') return // 标识异常
+        const folder = folderMap[folderId] // 查文件夹（拿到所属工作区）
         const deleting = event.target instanceof Element && event.target.closest('[data-wsc-folder-delete]') !== null // 点了删除
         if (deleting) { void deleteFolder(folderId); return } // 删除文件夹（会话回到未分组）
+        const adding = event.target instanceof Element && event.target.closest('[data-wsc-folder-add]') !== null // 点了新建子文件夹
+        if (adding) { if (folder !== undefined) void createFolder(folder.workspaceId, folderId); return } // 在该文件夹下建子文件夹
         if (folderCollapsed.has(folderId)) folderCollapsed.delete(folderId) // 展开
         else folderCollapsed.add(folderId) // 折叠
         hierarchyScheduler.flush() // 立即重绘
@@ -1381,6 +1463,15 @@ window.__ModuleLoader__.load({
         event.preventDefault() // 不选中文字
         event.stopPropagation() // 不冒泡
         beginFolderRename(folderIdOf(header)) // 进入改名
+      }, true)
+      tree.addEventListener('contextmenu', (event) => { // 右键文件夹头 → 在该文件夹下建子文件夹
+        const header = folderHeaderOf(event.target) // 是否点在文件夹头
+        if (header === null) return // 不是文件夹头，交给原生右键菜单
+        event.preventDefault() // 不弹原生菜单
+        event.stopPropagation() // 不冒泡
+        const folderId = folderIdOf(header) // 文件夹 id
+        const folder = folderMap[folderId] // 查文件夹
+        if (folder !== undefined) void createFolder(folder.workspaceId, folderId) // 在该文件夹下建子文件夹
       }, true)
     }
 

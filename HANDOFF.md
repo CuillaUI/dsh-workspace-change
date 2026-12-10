@@ -123,6 +123,13 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **测试**：`test/folders.check.mjs`（21 项：名字清洗/新建校验/存储清洗/显示顺序/折叠隐藏）；`test/hierarchy.dom.mjs` 增加文件夹渲染、顺序、折叠、删除共 13 项 DOM 断言
 - **验收**：右键建文件夹 → 拖会话进去 → 折叠/展开 → 双击改名 → ✕ 删除后会话回到未归组 → 重启后分组保留 → 会话 cwd 与磁盘目录未变
 
+## 虚拟文件夹修复与嵌套（2026-12-10，v1.1.22）
+
+- **问题 1（拖会话进文件夹无效）**：取证发现 DSH 的会话/工作区行外面套了一层 `<span>`（HoverCard），`AnimatedRows` 的 flex 直接子项是那个 span；原来把 `order`/`display` 写在 `[data-row-key^="session:"]` 行上不生效。修复：新增 `directItemOf(container, element)` 上溯到直接子项，排序与隐藏一律写在这个 span 上（DOM 冒烟 fixture 也已改为 span 包裹）
+- **问题 2（右键文件夹应建在该文件夹下）**：原来右键菜单只有工作区级的"新建文件夹"。修复：文件夹头新增右键菜单与悬停 ＋ 按钮，`createFolder(workspaceId, parentId)` 带父 id；宿主 `/folders` create 校验父存在/同工作区/深度 ≤ 5；`folders` 表新增 `parentId` 字段，`normalizeStore` 清洗自引用/成环/跨工作区（退回顶层）
+- **嵌套渲染**：`folderLayout` 递归产出 `folder:`/`session:` 序列，新增 `hiddenFolders`（祖先折叠隐藏子文件夹头）；子文件夹头按深度缩进 12px；删除父文件夹时子文件夹 `parentId` 置 null（提升顶层），会话归属只清指向被删文件夹的
+- **测试**：`test/folders.check.mjs` 增加嵌套清洗与 3 层布局/折叠用例；`test/hierarchy.dom.mjs` 增加嵌套顺序、缩进、折叠隐藏子文件夹用例；均通过
+
 ## 虚拟父子工作区修复（2026-12-10，v1.1.18）
 
 - **事故**：v1.1.17 装进 `C:\Users\zuime\.dsh\profiles\desktop\node_modules\dsh-workspace-change` 后，DSH 启动一直停在载入界面

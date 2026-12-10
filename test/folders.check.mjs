@@ -45,13 +45,30 @@ check(dirty.sessionFolders, { s1: 'f1' }, '会话归属丢弃悬空与非字符�
 check(normalizeStore(null).folders, {}, '空存储含 folders 字段')
 check(normalizeStore(null).sessionFolders, {}, '空存储含 sessionFolders 字段')
 
+// —— 宿主半：嵌套文件夹清洗（parentId 成环/跨工作区退回顶层）——
+const nested = normalizeStore({ folders: {
+  a: { workspaceId: 'w1', name: 'A', parentId: null },
+  b: { workspaceId: 'w1', name: 'B', parentId: 'a' },
+  c: { workspaceId: 'w1', name: 'C', parentId: 'b' },
+  bad: { workspaceId: 'w1', name: '自引用', parentId: 'bad' },
+  cross: { workspaceId: 'w2', name: '跨工作区', parentId: 'a' },
+} })
+check(nested.folders.a.parentId, null, '顶层文件夹 parentId 为 null')
+check(nested.folders.b.parentId, 'a', '合法父子关系保留')
+check(nested.folders.c.parentId, 'b', '多级嵌套保留')
+check(nested.folders.bad.parentId, null, '自引用退回顶层')
+check(nested.folders.cross.parentId, null, '跨工作区父引用退回顶层')
+check(host.FOLDER_DEPTH_MAX, 5, '文件夹最大深度 5')
+
 // —— 客户端半：纯函数 ——
 globalThis.window = { __ModuleLoader__: { load: (loaded) => { globalThis.__pluginClient = loaded } } } // 伪造加载器
 await import('../client.js') // 执行客户端脚本
 const client = globalThis.__pluginClient.factory(() => ({})) // 取模块
 const { normalizeFolders, normalizeSessionFolders, folderLayout } = client.__algo // 待测函数
 
-check(Object.keys(normalizeFolders({ a: { workspaceId: 'w', name: 'A' }, b: { workspaceId: '', name: 'B' } })), ['a'], '客户端：文件夹表清洗')
+check(normalizeFolders({ a: { workspaceId: 'w', name: 'A' }, b: { workspaceId: '', name: 'B' } }).a.parentId, null, '客户端：无 parentId 的文件夹 parentId 为 null')
+check(normalizeFolders({ a: { workspaceId: 'w', name: 'A', parentId: 'a' } }).a.parentId, null, '客户端：自引用退回顶层')
+check(normalizeFolders({ a: { workspaceId: 'w', name: 'A', parentId: 'b' }, b: { workspaceId: 'w', name: 'B' } }).a.parentId, 'b', '客户端：合法父子保留')
 check(normalizeSessionFolders({ s1: 'a', s2: 'gone' }, { a: {} }), { s1: 'a' }, '客户端：归属表丢弃文件夹不存在的条目')
 
 const folders = [{ id: 'f1' }, { id: 'f2' }] // 两个文件夹
@@ -67,6 +84,25 @@ check(collapsed.order.includes('folder:f1'), true, '折叠后文件夹头仍显�
 
 const dangling = folderLayout(folders, ['s9'], { s9: 'f-deleted' }, new Set()) // 归属指向已删文件夹
 check(dangling.order, ['folder:f1', 'folder:f2', 'session:s9'], '悬空归属按未归组处理')
+
+// —— 嵌套文件夹显示顺序 ——
+const tree = [ // 父 a 下有子 b，b 下有子 c
+  { id: 'a', parentId: null },
+  { id: 'c', parentId: 'b' },
+  { id: 'b', parentId: 'a' },
+]
+const nestedLayout = folderLayout(tree, ['s1', 's2', 's3'], { s1: 'a', s2: 'b', s3: 'c' }, new Set())
+check(nestedLayout.order, ['folder:a', 'session:s1', 'folder:b', 'session:s2', 'folder:c', 'session:s3'], '嵌套：父→子→孙依次展开，会话紧跟各自文件夹')
+
+// 折叠父文件夹 a：子文件夹头和所有后代会话隐藏
+const nestedCollapsed = folderLayout(tree, ['s1', 's2', 's3'], { s1: 'a', s2: 'b', s3: 'c' }, new Set(['a']))
+check([...nestedCollapsed.hidden].sort(), ['s1', 's2', 's3'], '嵌套：折叠父文件夹隐藏整棵子树的会话')
+check([...nestedCollapsed.hiddenFolders].sort(), ['b', 'c'], '嵌套：折叠父文件夹隐藏子文件夹头')
+
+// 折叠中间层 b：只隐藏 b 及其子树的会话，a 保留
+const midCollapsed = folderLayout(tree, ['s1', 's2', 's3'], { s1: 'a', s2: 'b', s3: 'c' }, new Set(['b']))
+check([...midCollapsed.hidden].sort(), ['s2', 's3'], '嵌套：折叠中间文件夹只隐藏其下会话')
+check([...midCollapsed.hiddenFolders], ['c'], '嵌套：折叠中间文件夹只隐藏其子文件夹头')
 
 if (failed > 0) process.exit(1) // 有失败非零退出
 console.log('虚拟文件夹检查通过')

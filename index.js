@@ -151,22 +151,8 @@ export function normalizeStore(raw) {
       store.hierarchy[childId] = parentId // 保留有效映射
     }
   }
-  const folders = raw.folders // 虚拟文件夹表
-  if (folders !== null && typeof folders === 'object' && !Array.isArray(folders)) {
-    for (const [folderId, value] of Object.entries(folders)) { // 逐条清洗
-      if (folderId === '' || value === null || typeof value !== 'object') continue // 坏记录丢弃
-      const workspaceId = typeof value.workspaceId === 'string' ? value.workspaceId.trim() : '' // 所属工作区
-      if (workspaceId === '') continue // 没有归属丢弃
-      const name = normalizeFolderName(value.name) // 名字清洗
-      if (name === undefined) continue // 名字非法丢弃
-      store.folders[folderId] = {
-        id: folderId, // 标识
-        workspaceId, // 所属工作区
-        name, // 显示名
-        createdAt: typeof value.createdAt === 'string' ? value.createdAt : new Date(0).toISOString(), // 排序用时间
-      }
-    }
-  }
+  const folders = normalizeFoldersMap(raw.folders) // 文件夹表（含父子关系清洗）
+  for (const [folderId, folder] of Object.entries(folders)) store.folders[folderId] = folder // 合入存储
   const sessionFolders = raw.sessionFolders // 会话归属表
   if (sessionFolders !== null && typeof sessionFolders === 'object' && !Array.isArray(sessionFolders)) {
     for (const [sessionId, folderId] of Object.entries(sessionFolders)) { // 逐条清洗
@@ -176,6 +162,61 @@ export function normalizeStore(raw) {
     }
   }
   return store // 返回归一化存储
+}
+
+/** 文件夹最大嵌套层数（根文件夹 = 1） */
+export const FOLDER_DEPTH_MAX = 5
+
+/**
+ * 清洗文件夹的 parentId：必须指向同一工作区里存在的文件夹、不能自引用、不能成环
+ * @param {unknown} parentId 原始父 id
+ * @param {string} folderId 当前文件夹 id
+ * @param {string} workspaceId 当前文件夹所属工作区
+ * @param {Record<string, {id: string, workspaceId: string}>} map 文件夹表
+ * @returns {string|null} 合法父 id；非法按顶层处理
+ */
+function normalizeFolderParent(parentId, folderId, workspaceId, map) {
+  if (typeof parentId !== 'string' || parentId === '') return null // 非字符串/空 = 顶层
+  if (parentId === folderId) return null // 自引用
+  const parent = map[parentId] // 查父
+  if (parent === undefined || parent.workspaceId !== workspaceId) return null // 不存在或跨工作区
+  const seen = new Set([folderId]) // 防环
+  let cursor = parentId // 从父往上走
+  while (cursor !== null && cursor !== undefined && !seen.has(cursor)) {
+    if (cursor === folderId) return null // 成环
+    seen.add(cursor) // 记录
+    cursor = map[cursor]?.parentId ?? null // 继续上溯
+  }
+  return parentId // 合法
+}
+
+/**
+ * 归一化文件夹表：先清洗字段，再清洗父子关系（成环的退回顶层）
+ * @param {unknown} raw 原始表
+ * @returns {Record<string, {id: string, workspaceId: string, name: string, createdAt: string, parentId: string|null}>} 干净表
+ */
+function normalizeFoldersMap(raw) {
+  const store = {} // 第一遍：清洗字段
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [folderId, value] of Object.entries(raw)) { // 逐条清洗
+      if (folderId === '' || value === null || typeof value !== 'object') continue // 坏记录丢弃
+      const workspaceId = typeof value.workspaceId === 'string' ? value.workspaceId.trim() : '' // 所属工作区
+      if (workspaceId === '') continue // 没有归属丢弃
+      const name = normalizeFolderName(value.name) // 名字清洗
+      if (name === undefined) continue // 名字非法丢弃
+      store[folderId] = {
+        id: folderId, // 标识
+        workspaceId, // 所属工作区
+        name, // 显示名
+        createdAt: typeof value.createdAt === 'string' ? value.createdAt : new Date(0).toISOString(), // 排序用时间
+        parentId: null, // 第二遍再清洗
+      }
+    }
+  }
+  for (const [folderId, folder] of Object.entries(store)) { // 第二遍：清洗父子关系
+    folder.parentId = normalizeFolderParent(raw[folderId].parentId, folderId, folder.workspaceId, store) // 归一化父
+  }
+  return store // 返回
 }
 
 /** 文件夹名长度上限 */
@@ -892,8 +933,22 @@ export function apply(ctx) {
         const knownIds = (registry?.list?.() ?? []).map((row) => String(row.id)) // 已注册工作区
         const verdict = validateFolderCreate(workspaceId, request.name, knownIds) // 校验
         if (verdict.ok === false) throw new ApiError(verdict.reason, `cannot create folder: ${verdict.reason}`) // 拒绝
+        const rawParent = request.parentId // 原始父文件夹 id
+        const parentId = rawParent === null || rawParent === undefined || String(rawParent).trim() === ''
+          ? null
+          : String(rawParent).trim() // 归一化父 id（null = 建在顶层）
+        if (parentId !== null) { // 有父：校验父存在、同工作区、深度不超限
+          const parent = data.folders[parentId] // 查父
+          if (parent === undefined || parent.workspaceId !== workspaceId) throw new ApiError('parent-not-found', 'parent folder was not found') // 父不存在或跨工作区
+          let depth = 1 // 父的深度（根 = 1）
+          for (let cursor = parentId; cursor !== null;) { // 沿父链上溯
+            depth += 1 // 层数递增
+            cursor = data.folders[cursor]?.parentId ?? null // 上移
+          }
+          if (depth > FOLDER_DEPTH_MAX) throw new ApiError('too-deep', `folder depth exceeds ${FOLDER_DEPTH_MAX}`) // 超深拒绝
+        }
         const id = randomUUID() // 生成 id
-        data.folders[id] = { id, workspaceId, name: verdict.name, createdAt: new Date().toISOString() } // 写入
+        data.folders[id] = { id, workspaceId, name: verdict.name, parentId, createdAt: new Date().toISOString() } // 写入
         await persist() // 落盘
         return snapshot() // 返回
       }
@@ -908,9 +963,13 @@ export function apply(ctx) {
         await persist() // 落盘
         return snapshot() // 返回
       }
-      if (action === 'delete') { // 删除文件夹（会话回到未分组，不删任何会话）
-        if (data.folders[folderId] === undefined) throw new ApiError('folder-not-found', `folder "${folderId}" was not found`) // 不存在
+      if (action === 'delete') { // 删除文件夹（会话回到未分组；子文件夹提升为顶层，不删任何会话）
+        const targetFolder = data.folders[folderId] // 查文件夹
+        if (targetFolder === undefined) throw new ApiError('folder-not-found', `folder "${folderId}" was not found`) // 不存在
         delete data.folders[folderId] // 删文件夹
+        for (const folder of Object.values(data.folders)) { // 子文件夹提升为顶层
+          if (folder.parentId === folderId) folder.parentId = null // 断链
+        }
         for (const [sessionId, target] of Object.entries(data.sessionFolders)) { // 清理归属
           if (target === folderId) delete data.sessionFolders[sessionId] // 指向它的映射一起删
         }
