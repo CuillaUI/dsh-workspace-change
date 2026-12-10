@@ -112,6 +112,17 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **测试（已更新）**：层级用例现在集中在 `test/hierarchy.check.mjs`，`test/sort.check.mjs` 不再混放
 - **验收清单（已更新）**：见 v1.1.18 节与 `RELEASE.md` 的"发布前验收"
 
+## 虚拟文件夹（2026-12-10，v1.1.19）
+
+- **需求**：右键工作区可新建"文件夹"，把该工作区下的会话拖进文件夹做分组
+- **已确认取舍**：纯虚拟（不落盘、不注册工作区）；会话 cwd/磁盘路径全程不变。依据：`dsh-workspace/src/entity.ts` 的 `attachSession` 校验 `header.cwd` 必须等于工作区路径并注明两者不可变，全库没有修改会话 cwd 或跨工作区移动会话的 API
+- **数据**：`settings.json` 新增 `folders: {id: {id, workspaceId, name, createdAt}}` 与 `sessionFolders: {sessionId: folderId}`；`normalizeStore` 清洗非法条目并丢弃悬空引用
+- **API**：`POST /api/workspace-change/folders`，`action` = `list | create | rename | delete | assign`；`create` 校验工作区存在与名字（1–60 字，缺省"新建文件夹"）；`delete` 只删文件夹与归属，不碰会话
+- **渲染**：区块内用 CSS `order` 排成"工作区头 → 原生子级 → 文件夹（各自紧跟其会话）→ 未归组会话 → 显示更多按钮"；需要 `order` 时区块临时 `display:flex;flex-direction:column`；**最终 `display` 由层级渲染统一写**（折叠隐藏 > 文件夹 flex > 原生），避免两边互相覆盖（踩过：文件夹渲染把折叠的 `display:none` 还原了）
+- **交互**：拖会话用自定义 MIME `application/x-wsc-session`，不阻断原生会话排序；点击文件夹头折叠、双击名字改内联输入框、悬停 ✕ 删除；会话拖回工作区头 = 移出文件夹
+- **测试**：`test/folders.check.mjs`（21 项：名字清洗/新建校验/存储清洗/显示顺序/折叠隐藏）；`test/hierarchy.dom.mjs` 增加文件夹渲染、顺序、折叠、删除共 13 项 DOM 断言
+- **验收**：右键建文件夹 → 拖会话进去 → 折叠/展开 → 双击改名 → ✕ 删除后会话回到未归组 → 重启后分组保留 → 会话 cwd 与磁盘目录未变
+
 ## 虚拟父子工作区修复（2026-12-10，v1.1.18）
 
 - **事故**：v1.1.17 装进 `C:\Users\zuime\.dsh\profiles\desktop\node_modules\dsh-workspace-change` 后，DSH 启动一直停在载入界面

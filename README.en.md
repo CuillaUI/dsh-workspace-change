@@ -56,6 +56,13 @@ Community plugin, not an official DeepSeek AI product.
 - Only the native "Workspaces" view; the folder-browsing view is not supported.
 - Dragging a workspace row now builds a hierarchy instead of reordering workspaces; session drag reordering is unaffected.
 
+### Virtual folders
+
+- Right-click a workspace row → **New folder**: it starts in rename mode (Enter saves, Esc cancels; double-click the name later to rename).
+- Drag a session row **onto a folder header** to put it in that folder; drag it back onto the **workspace header** to take it out.
+- Click a folder header to collapse/expand its sessions; hover the header and click **✕** to delete the folder (this only dissolves the grouping — **no session is ever deleted**).
+- Display-only grouping: a session's cwd, its directory on disk and its logs never change (DSH has no API to change a session's working directory, so this plugin does not pretend to move folders).
+
 ## Installation
 
 Requires DSH `>=0.2.2-rc.5 <0.3.0-0` (Web UI + plugin support).
@@ -92,8 +99,8 @@ Turning a switch off restores that dimension's native manual sorting. Per-worksp
 
 | File | Role |
 |------|------|
-| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models,hierarchy}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), switching already-open sessions to the new model after save, hierarchy validation (self-reference / cycle / 5-level depth) |
-| `client.js` | Client half: activity sorting (G1/G2, input-driven), `settings.section` settings page, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialog, virtual workspace hierarchy (indent, CSS-order placement, collapse following the native `aria-expanded`, drag-to-nest with a custom MIME) |
+| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models,hierarchy,folders}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), switching already-open sessions to the new model after save, hierarchy validation (self-reference / cycle / 5-level depth), folder validation and session assignment |
+| `client.js` | Client half: activity sorting (G1/G2, input-driven), `settings.section` settings page, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialog, virtual workspace hierarchy (indent, CSS-order placement, collapse following the native `aria-expanded`, drag-to-nest with a custom MIME), virtual folders (folder headers, session grouping, collapse/rename/delete) |
 | `cordis.patch.yml` | Bundle patch (inserted into the profile plugin tree) |
 | `test/` | Offline checks (sorting, host-half, hierarchy mapping/order/scheduler, package metadata; optional jsdom DOM smoke) |
 
@@ -107,6 +114,7 @@ node test/package.check.mjs      # package metadata: no BOM, valid JSON, version
 node test/sort.check.mjs         # sorting algorithm (no dependencies)
 node test/host.check.mjs         # host-half pure functions (no dependencies)
 node test/hierarchy.check.mjs    # hierarchy mapping, display order, frame scheduler (no dependencies)
+node test/folders.check.mjs      # folder cleaning, session grouping order, collapse (no dependencies)
 WSC_JSDOM=<dir>/node_modules/jsdom node test/hierarchy.dom.mjs   # optional DOM smoke (needs jsdom)
 ```
 

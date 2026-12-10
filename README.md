@@ -55,6 +55,13 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 - 仅原生"工作区"视图生效；"文件夹浏览"模式暂不支持
 - 拖放建立层级时接管了原生"工作区拖动排序"这一手势，会话拖动排序不受影响
 
+### 虚拟文件夹
+
+- 右键工作区行 → **新建文件夹**：直接进入改名（Enter 保存、Esc 取消，之后双击名字也能改）
+- 把会话行**拖到文件夹头**上即归入该文件夹；拖回**工作区头**即移出
+- 点文件夹头折叠/展开其中的会话；悬停文件夹头右侧 **✕** 删除文件夹（只解散分组，**不会删除任何会话**）
+- 纯显示分组：会话的 cwd、磁盘目录、日志全部不动（DSH 没有修改会话工作目录的 API，所以这里不假装能搬目录）
+
 ## 安装
 
 需要 DSH `>=0.2.2-rc.5 <0.3.0-0`（Web UI + 插件支持）。
@@ -91,8 +98,8 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 
 | 文件 | 职责 |
 |------|------|
-| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models,hierarchy}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型、层级校验（自引用/成环/5 层深度） |
-| `client.js` | 客户端半：活跃度排序（G1/G2，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、虚拟父子层级（缩进、CSS order 排序、跟随原生 `aria-expanded` 折叠、自定义 MIME 拖放） |
+| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models,hierarchy,folders}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型、层级校验（自引用/成环/5 层深度）、文件夹校验与归属 |
+| `client.js` | 客户端半：活跃度排序（G1/G2，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、虚拟父子层级（缩进、CSS order 排序、跟随原生 `aria-expanded` 折叠、自定义 MIME 拖放）、虚拟文件夹（文件夹头、会话归组、折叠/改名/删除） |
 | `cordis.patch.yml` | bundle patch（profile 插件树插入） |
 | `test/` | 离线检查（排序、宿主半、层级映射/顺序/调度器、包元数据；另有需要 jsdom 的可选 DOM 冒烟） |
 
@@ -106,6 +113,7 @@ node test/package.check.mjs     # 包元数据：无 BOM / JSON 可解析 / 版�
 node test/sort.check.mjs        # 排序算法（无依赖）
 node test/host.check.mjs        # 宿主半纯函数（无依赖）
 node test/hierarchy.check.mjs   # 层级映射、显示顺序、帧调度器（无依赖）
+node test/folders.check.mjs     # 文件夹清洗、会话归组顺序、折叠隐藏（无依赖）
 WSC_JSDOM=<jsdom 目录> node test/hierarchy.dom.mjs   # 可选 DOM 冒烟（需要 jsdom）
 ```
 

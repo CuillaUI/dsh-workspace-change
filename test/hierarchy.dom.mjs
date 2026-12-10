@@ -29,8 +29,8 @@ const hooked = source // 注入测试钩子（只加计数与少量导出，逻�
     (match, indent) => `function applyHierarchyNow() {\r\n${indent}hierarchyApplyCount += 1 // 测试计数\r\n${indent}const tree`,
   )
   .replace(
-    '__algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler }',
-    '__algo: { mount: mountHierarchy, applyNow: applyHierarchyNow, setMap: (value) => { hierarchyMap = value }, applyCount: () => hierarchyApplyCount }',
+    'return { apply, inject, __algo: {',
+    'return { apply, inject, __test: { mount: mountHierarchy, applyNow: applyHierarchyNow, setMap: (value) => { hierarchyMap = value }, setFolders: (folders, assign) => { folderMap = folders; sessionFolderMap = assign }, collapse: (id) => { folderCollapsed.add(id) }, expand: (id) => { folderCollapsed.delete(id) }, applyCount: () => hierarchyApplyCount }, __algo: {',
   )
 if (!hooked.includes('hierarchyApplyCount += 1')) throw new Error('测试钩子未注入：client.js 结构变了，请同步更新本测试')
 const copyPath = join(tmpdir(), `wsc-client-dom-${process.pid}.mjs`) // 临时副本
@@ -42,6 +42,8 @@ const dom = new JSDOM(`<!doctype html><html><head></head><body>
       <div class="groupSection" style="--dsh-workspace-indent:0px">
         <span class="anchor"><div data-row-key="workspace:ws1" role="treeitem" aria-expanded="false"><span>folder</span></div></span>
         <div data-row-key="session:s1" role="treeitem"></div>
+        <div data-row-key="session:s3" role="treeitem"></div>
+        <div data-row-key="overflow:ws1"></div>
       </div>
       <div class="groupSection" style="--dsh-workspace-indent:0px">
         <span class="anchor"><div data-row-key="workspace:ws2" role="treeitem" aria-expanded="false"><span>folder</span></div></span>
@@ -62,12 +64,12 @@ globalThis.Node = dom.window.Node
 const rafQueue = [] // 手动帧队列：调度完全可控
 globalThis.requestAnimationFrame = (callback) => { rafQueue.push(callback); return rafQueue.length } // 自建 rAF
 const drain = () => { let runs = 0; while (rafQueue.length > 0) { rafQueue.shift()(); runs += 1 } return runs } // 执行所有排队帧
-globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value: { hierarchy: {} } }) }) // 假后端
+globalThis.fetch = async () => ({ ok: false, json: async () => ({ ok: false }) }) // 假后端：让启动时的拉取直接失败，避免覆盖测试注入的状态
 dom.window.__ModuleLoader__ = { load: (mod) => { globalThis.__plugin = mod } } // 假模块加载器
 
 await import(pathToFileURL(copyPath).href) // 执行客户端脚本
 
-const algo = globalThis.__plugin.factory(() => ({})).__algo // 取测试钩子
+const algo = globalThis.__plugin.factory(() => ({})).__test // 取测试钩子
 let failed = 0 // 失败计数
 /**
  * 断言相等
@@ -137,6 +139,35 @@ check(drain(), 1, '结构变动后执行一轮')
 check(algo.applyCount() - before, 1, '结构变动只触发一轮渲染')
 check(rafQueue.length, 0, '这一轮渲染没有再次排队（不会死循环）')
 check(sectionOf('ws2').style.getPropertyValue('--dsh-wsc-indent'), '12px', '结构变动后缩进仍正确')
+
+// —— 虚拟文件夹：文件夹头、顺序、折叠、删除 ——
+algo.setMap({}) // 先关掉层级，避免干扰顺序断言
+algo.setFolders({ f1: { id: 'f1', workspaceId: 'ws1', name: '归档', createdAt: '2026-10-01T00:00:00.000Z' } }, { s3: 'f1' }) // 建一个文件夹，s3 放进去
+algo.applyNow()
+const section1 = sectionOf('ws1') // ws1 区块
+const header1 = section1.querySelector('[data-wsc-folder-header="f1"]') // 文件夹头行
+check(header1 !== null, true, '工作区下出现文件夹头行')
+check(header1.querySelector('[data-wsc-folder-name]').textContent, '归档', '文件夹名渲染正确')
+check(header1.querySelector('[data-wsc-folder-count]').textContent, '1', '文件夹显示会话数')
+check(section1.style.display, 'flex', '有文件夹时区块改为 flex（order 才生效）')
+check(header1.style.order, '1', '文件夹排在区块头行之后')
+check(document.querySelector('[data-row-key="session:s3"]').style.order, '2', '归组会话紧跟其文件夹')
+check(document.querySelector('[data-row-key="session:s1"]').style.order, '3', '未归组会话排在文件夹之后')
+check(document.querySelector('[data-row-key="overflow:ws1"]').style.order, '4', '“显示更多会话”按钮排最后')
+
+algo.collapse('f1') // 折叠文件夹
+algo.applyNow()
+check(document.querySelector('[data-row-key="session:s3"]').style.display, 'none', '折叠文件夹隐藏其会话')
+check(header1.querySelector('[data-wsc-folder-chevron]').textContent, '▸', '折叠字形切换为收起')
+algo.expand('f1') // 展开
+algo.applyNow()
+check(document.querySelector('[data-row-key="session:s3"]').style.display, '', '展开后会话恢复显示')
+
+algo.setFolders({}, {}) // 删除全部文件夹
+algo.applyNow()
+check(section1.querySelectorAll('[data-wsc-folder-header]').length, 0, '删除后移除文件夹头行')
+check(section1.style.display, '', '无文件夹时区块恢复原生布局')
+check(document.querySelector('[data-row-key="session:s3"]').style.display, '', '删除后会话 display 还原')
 
 if (failed > 0) process.exit(1) // 有失败非零退出
 console.log('DOM 冒烟全部通过')

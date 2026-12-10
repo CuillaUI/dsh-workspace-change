@@ -125,3 +125,27 @@ homepage: cuillaui.github.io
 | 加载校验 | —— | `package.json` 曾被写入 BOM 导致 DSH 报"包不可用"，已加 `test/package.check.mjs`（无 BOM / JSON 可解析 / 版本一致 / files 齐全） |
 
 回归测试：`test/hierarchy.check.mjs` 覆盖深度、折叠隐藏、显示顺序、映射清洗，以及"50 次请求合并为 1 帧、执行中再请求顺延下一帧"的调度器用例；`test/hierarchy.dom.mjs` 用 jsdom 搭真实树结构跑 DOM 冒烟（缩进/顺序/跟随原生收起展开/结构变动只触发一轮且不再排队），需要本机有 jsdom，缺省自动跳过。
+
+## 8. 虚拟文件夹（2026-12-10，v1.1.19）
+
+**需求**：右键工作区 → 新建文件夹；把该工作区下的会话拖进文件夹分组。
+
+**已确认取舍：纯虚拟**（不落盘、不注册工作区、不建目录）。会话的 cwd、磁盘目录、日志一律不动。
+
+**依据**（硬限制，取证自 DSH 0.2.2-rc.5）：
+
+| 事实 | 证据 |
+|---|---|
+| 会话归属由 cwd 决定 | `dsh-workspace/src/entity.ts` `attachSession` 校验 `header.cwd` 必须等于工作区路径，注释写明"stored header cwd 与 workspace path 不可变" |
+| 没有跨工作区移动会话的 API | `insertSessionBefore`（`dsh-api-workspace-controller/src/types.ts`）只接受 `workspaceId + sessionId + beforeSessionId`，会话不在该工作区直接抛 `WorkspaceMoveInvalidError` |
+| 没有修改会话 cwd 的 API | 全库无 session cwd setter；会话头文件属于 DSH 内部数据 |
+
+**数据**：`folders: {id → {id, workspaceId, name, createdAt}}`、`sessionFolders: {sessionId → folderId}`；`normalizeStore` 丢弃非法条目与悬空引用。
+
+**API**：`POST /api/workspace-change/folders`，`action` = `list | create | rename | delete | assign`。`delete` 只解散分组，绝不删会话。
+
+**显示**：块内布局 `工作区头 → 原生子级 → 文件夹（每个紧跟自己的会话）→ 未归组会话 → 显示更多`，通过 CSS `order` 实现；需要 `order` 时区块临时 `display:flex;flex-direction:column`。**区块最终 `display` 由层级渲染统一决定**（折叠隐藏 > 文件夹 flex > 原生），因为文件夹渲染曾把折叠的 `display:none` 覆盖成空值。
+
+**交互**：拖会话用自定义 MIME `application/x-wsc-session`，与原生会话排序（`text/plain`）隔离，不阻断原生排序；文件夹头点击折叠、双击改名（内联 input）、悬停 ✕ 删除；会话拖回工作区头 = 移出。观察器新增的写入仍遵守"只在调度器里写、写入前 disconnect"。
+
+**测试**：`test/folders.check.mjs`（宿主清洗 + 客户端顺序/隐藏纯函数）；`test/hierarchy.dom.mjs` 增加文件夹相关的 DOM 断言。

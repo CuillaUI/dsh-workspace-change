@@ -6,6 +6,7 @@
  *   3) agent/created 继承：空白普通会话创建时把存储默认值写入会话（会话日志仍是权威，只走公共 setter）
  * 设计借鉴 dsh-workspace-settings（MIT），全部服务经 ctx.get 防御式取用，缺失即跳过
  */
+import { randomUUID } from 'node:crypto' // 生成文件夹 id
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises' // 文件读写（临时文件+rename 原子落盘）
 import { homedir } from 'node:os' // 用户主目录
 import { join, resolve } from 'node:path' // 路径拼接与规范化
@@ -48,7 +49,14 @@ export function storeFile() {
 
 /** 空存储结构 */
 function emptyStore() {
-  return { version: STORE_VERSION, workspaces: {}, sessions: {}, hierarchy: {} } // hierarchy：子 id → 父 id
+  return {
+    version: STORE_VERSION, // 结构版本
+    workspaces: {}, // 每工作区会话默认设置
+    sessions: {}, // 最近应用缓存
+    hierarchy: {}, // 虚拟父子：子 id → 父 id
+    folders: {}, // 虚拟文件夹：文件夹 id → { id, workspaceId, name, createdAt }
+    sessionFolders: {}, // 会话显示归属：会话 id → 文件夹 id
+  }
 }
 
 /**
@@ -143,7 +151,63 @@ export function normalizeStore(raw) {
       store.hierarchy[childId] = parentId // 保留有效映射
     }
   }
+  const folders = raw.folders // 虚拟文件夹表
+  if (folders !== null && typeof folders === 'object' && !Array.isArray(folders)) {
+    for (const [folderId, value] of Object.entries(folders)) { // 逐条清洗
+      if (folderId === '' || value === null || typeof value !== 'object') continue // 坏记录丢弃
+      const workspaceId = typeof value.workspaceId === 'string' ? value.workspaceId.trim() : '' // 所属工作区
+      if (workspaceId === '') continue // 没有归属丢弃
+      const name = normalizeFolderName(value.name) // 名字清洗
+      if (name === undefined) continue // 名字非法丢弃
+      store.folders[folderId] = {
+        id: folderId, // 标识
+        workspaceId, // 所属工作区
+        name, // 显示名
+        createdAt: typeof value.createdAt === 'string' ? value.createdAt : new Date(0).toISOString(), // 排序用时间
+      }
+    }
+  }
+  const sessionFolders = raw.sessionFolders // 会话归属表
+  if (sessionFolders !== null && typeof sessionFolders === 'object' && !Array.isArray(sessionFolders)) {
+    for (const [sessionId, folderId] of Object.entries(sessionFolders)) { // 逐条清洗
+      if (sessionId === '' || typeof folderId !== 'string' || folderId === '') continue // 非字符串丢弃
+      if (store.folders[folderId] === undefined) continue // 悬空引用丢弃（文件夹已删）
+      store.sessionFolders[sessionId] = folderId // 保留有效归属
+    }
+  }
   return store // 返回归一化存储
+}
+
+/** 文件夹名长度上限 */
+export const FOLDER_NAME_MAX = 60
+
+/** 新建文件夹的默认名 */
+export const FOLDER_DEFAULT_NAME = '新建文件夹'
+
+/**
+ * 归一化文件夹名：去首尾空白、折叠内部空白、限长
+ * @param {unknown} raw 原始名
+ * @returns {string|undefined} 合法名字；非法返回 undefined
+ */
+export function normalizeFolderName(raw) {
+  if (typeof raw !== 'string') return undefined // 非字符串拒绝
+  const name = raw.trim().replace(/\s+/g, ' ') // 去空白并折叠
+  if (name === '' || name.length > FOLDER_NAME_MAX) return undefined // 空或超长拒绝
+  return name // 返回
+}
+
+/**
+ * 校验新建文件夹请求
+ * @param {string} workspaceId 所属工作区 id
+ * @param {unknown} rawName 名字（缺省用默认名）
+ * @param {readonly string[]} knownWorkspaceIds 已注册工作区 id
+ * @returns {{ok: true, name: string}|{ok: false, reason: string}} 校验结果
+ */
+export function validateFolderCreate(workspaceId, rawName, knownWorkspaceIds) {
+  if (!knownWorkspaceIds.includes(workspaceId)) return { ok: false, reason: 'workspace-not-found' } // 工作区不存在
+  const name = rawName === undefined || rawName === null ? FOLDER_DEFAULT_NAME : normalizeFolderName(rawName) // 缺省用默认名
+  if (name === undefined) return { ok: false, reason: 'bad-name' } // 名字非法
+  return { ok: true, name } // 通过
 }
 
 /**
@@ -815,6 +879,63 @@ export function apply(ctx) {
       await persist() // 落盘
       return { hierarchy: { ...data.hierarchy }, maxDepth: MAX_HIERARCHY_DEPTH } // 返回最新映射
     }
+    if (method === 'folders') { // 虚拟文件夹读写（不落盘、不动会话 cwd）
+      const request = payload !== null && typeof payload === 'object' ? payload : {} // 容错
+      const action = typeof request.action === 'string' ? request.action : 'list' // 动作
+      const data = await store() // 当前存储
+      const snapshot = () => ({ folders: { ...data.folders }, sessionFolders: { ...data.sessionFolders } }) // 统一返回快照
+      if (action === 'list') return snapshot() // 只读
+      const registry = ctx.get('workspaceRegistry') // 注册表
+      if (action === 'create') { // 新建文件夹
+        const workspaceId = typeof request.workspaceId === 'string' ? request.workspaceId.trim() : '' // 所属工作区
+        if (workspaceId === '') throw new ApiError('bad-request', 'workspaceId is required') // 必填
+        const knownIds = (registry?.list?.() ?? []).map((row) => String(row.id)) // 已注册工作区
+        const verdict = validateFolderCreate(workspaceId, request.name, knownIds) // 校验
+        if (verdict.ok === false) throw new ApiError(verdict.reason, `cannot create folder: ${verdict.reason}`) // 拒绝
+        const id = randomUUID() // 生成 id
+        data.folders[id] = { id, workspaceId, name: verdict.name, createdAt: new Date().toISOString() } // 写入
+        await persist() // 落盘
+        return snapshot() // 返回
+      }
+      const folderId = typeof request.folderId === 'string' ? request.folderId.trim() : '' // 目标文件夹（其余动作必填）
+      if (folderId === '') throw new ApiError('bad-request', 'folderId is required') // 必填
+      if (action === 'rename') { // 改名
+        const folder = data.folders[folderId] // 查文件夹
+        if (folder === undefined) throw new ApiError('folder-not-found', `folder "${folderId}" was not found`) // 不存在
+        const name = normalizeFolderName(request.name) // 校验名字
+        if (name === undefined) throw new ApiError('bad-name', 'folder name is empty or too long') // 非法
+        folder.name = name // 写入
+        await persist() // 落盘
+        return snapshot() // 返回
+      }
+      if (action === 'delete') { // 删除文件夹（会话回到未分组，不删任何会话）
+        if (data.folders[folderId] === undefined) throw new ApiError('folder-not-found', `folder "${folderId}" was not found`) // 不存在
+        delete data.folders[folderId] // 删文件夹
+        for (const [sessionId, target] of Object.entries(data.sessionFolders)) { // 清理归属
+          if (target === folderId) delete data.sessionFolders[sessionId] // 指向它的映射一起删
+        }
+        await persist() // 落盘
+        return snapshot() // 返回
+      }
+      if (action === 'assign') { // 把会话放进/移出文件夹
+        const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '' // 会话 id
+        if (sessionId === '') throw new ApiError('bad-request', 'sessionId is required') // 必填
+        const rawTarget = request.folderId // 目标（null = 移出）
+        const target = rawTarget === null || rawTarget === undefined || String(rawTarget).trim() === ''
+          ? null
+          : String(rawTarget).trim() // 归一化
+        if (target !== null) { // 放进文件夹
+          const folder = data.folders[target] // 查文件夹
+          if (folder === undefined) throw new ApiError('folder-not-found', `folder "${target}" was not found`) // 不存在
+          data.sessionFolders[sessionId] = target // 写入归属
+        } else {
+          delete data.sessionFolders[sessionId] // 移出
+        }
+        await persist() // 落盘
+        return snapshot() // 返回
+      }
+      throw new ApiError('bad-request', `unknown folders action "${action}"`) // 未知动作
+    }
     if (method === 'load-models') { // 载入某 provider 的可用模型（绕过 Host 生成级目录的惰性）
       const request = payload !== null && typeof payload === 'object' ? payload : {} // 容错
       const provider = typeof request.provider === 'string' ? request.provider.trim() : '' // provider 名
@@ -848,6 +969,7 @@ export function apply(ctx) {
     { method: 'save', path: `${API_PREFIX}/save` },
     { method: 'load-models', path: `${API_PREFIX}/load-models` },
     { method: 'hierarchy', path: `${API_PREFIX}/hierarchy` },
+    { method: 'folders', path: `${API_PREFIX}/folders` },
   ]
   const connection = ctx.get('connection') // 连接服务
   if (connection?.fetch?.register !== undefined) { // 优先连接级 fetch 注册
