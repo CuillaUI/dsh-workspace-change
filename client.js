@@ -766,12 +766,23 @@ window.__ModuleLoader__.load({
       style.setAttribute('data-wsc-style', 'hierarchy') // 便于卸载时清理
       style.textContent = [
         '[data-row-key^="workspace:"],[data-row-key^="session:"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px)) !important;}', // 原生缩进 + 虚拟缩进
-        '[data-wsc-folder-header]:hover{background-color:var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.12));}', // 文件夹头悬停底色
-        '[data-wsc-folder-icon]{display:inline-block;width:14px;height:11px;background:currentColor;opacity:0.35;border-radius:2px;position:relative;flex:none;}', // 文件夹图标主体
-        '[data-wsc-folder-icon]::before{content:"";position:absolute;left:0;top:-3px;width:6px;height:3px;background:currentColor;border-radius:2px 2px 0 0;}', // 文件夹标签页
-        '[data-wsc-folder-header] [data-wsc-folder-delete]{opacity:0;transition:opacity 120ms;}', // 删除按钮默认隐藏
-        '[data-wsc-folder-header]:hover [data-wsc-folder-delete]{opacity:0.75;}', // 悬停显示删除
-        '[data-wsc-folder-header]:hover [data-wsc-folder-add]{opacity:0.75;}', // 悬停显示新建子文件夹
+        // —— 文件夹头：完全复用原生 projectRow 的 token 与尺寸 ——
+        '.wsc-folder-row{display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap, 8px);height:32px;box-sizing:border-box;border-radius:var(--dsw-radius-md, 6px);border-inline:var(--dsh-sidebar-paint-inset, 0px) solid transparent;background-clip:padding-box;padding:0 8px;padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px));cursor:pointer;user-select:none;color:var(--dsw-alias-label-primary, inherit);flex:none;font-size:14px;}', // 与原生行同规格
+        '@media (hover: hover){.wsc-folder-row:hover{background-color:var(--dsw-alias-interactive-bg-hover);}}', // 悬停底色（原生同款）
+        '.wsc-folder-slot{flex:none;width:16px;height:20px;display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary);}', // 与原生 slot 同规格
+        '.wsc-folder-icon-slot{display:inline-flex;}', // 文件夹图标槽默认显示
+        '.wsc-folder-chevron-slot{display:none;}', // 三角槽默认隐藏（原生 hover 才出现）
+        '@media (hover: hover){.wsc-folder-row:hover .wsc-folder-icon-slot{display:none;}}', // hover 隐藏文件夹图标
+        '@media (hover: hover){.wsc-folder-row:hover .wsc-folder-chevron-slot{display:inline-flex;}}', // hover 显示三角
+        '.wsc-folder-glyph{display:block;width:16px;height:16px;background:currentColor;opacity:0.85;clip-path:polygon(0 18%,42% 18%,55% 34%,100% 34%,100% 88%,0 88%);}', // 文件夹形状（clip-path 描出原生轮廓）
+        '.wsc-folder-arrow{display:block;width:0;height:0;border-left:5px solid currentColor;border-top:4px solid transparent;border-bottom:4px solid transparent;transition:transform 150ms var(--ds-ease-in-out);}', // 实心右三角（原生同款）
+        '.wsc-folder-arrow.wsc-folder-open{transform:rotate(90deg);}', // 展开时朝下（原生 arrowOpen 同款旋转）
+        '.wsc-folder-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px;}', // 与原生 title 同规格
+        '.wsc-folder-count{flex:none;font-size:11px;opacity:0.5;line-height:20px;}', // 会话数弱化
+        '.wsc-folder-actions{display:none;align-items:center;gap:2px;flex:none;}', // 操作区默认隐藏
+        '@media (hover: hover){.wsc-folder-row:hover .wsc-folder-actions{display:inline-flex;}}', // hover 显示操作区（原生 rowActions 同款）
+        '.wsc-folder-action{padding:0 4px;font-size:11px;opacity:0.7;cursor:pointer;line-height:20px;}', // 操作按钮
+        '.wsc-folder-action:hover{opacity:1;}', // 操作按钮悬停加深
       ].join('') // 合并成一条样式
       document.head.append(style) // 注入
     }
@@ -936,38 +947,51 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 创建一个文件夹头行（内部结构固定，名字用 textContent 写入防注入）
+     * 创建一个文件夹头行，结构与样式完全对齐 DSH 原生工作区行
+     * 原生：projectRow(flex/32px/gap/radius/padding/14px) → folder 槽 + chevron 槽 + text + actions
      * @param {{id: string, name: string}} folder 文件夹
      * @returns {HTMLElement} 头行元素
      */
     function createFolderHeader(folder) {
-      const header = document.createElement('div') // 头行
+      const header = document.createElement('div') // 头行（对齐原生 projectRow）
       header.setAttribute('data-wsc-folder-header', folder.id) // 标识
-      header.style.cssText = 'display:flex;align-items:center;gap:6px;height:28px;box-sizing:border-box;flex:none;cursor:pointer;border-radius:6px;padding-inline-end:6px;padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px));color:var(--dsw-alias-label-secondary, inherit);font-size:12px;' // 与原生行同规格
-      const chevron = document.createElement('span') // 折叠字形
+      header.className = 'wsc-folder-row' // 样式类（规则见注入样式表，全部复用原生 token）
+      // —— 前导槽 1：文件夹图标（hover 时由 CSS 隐藏，露出三角）——
+      const folderSlot = document.createElement('span') // 文件夹图标槽（16x20 对齐原生 slot）
+      folderSlot.className = 'wsc-folder-slot wsc-folder-icon-slot' // 样式类
+      const folderIcon = document.createElement('span') // 文件夹图标（描边路径，形状=原生文件夹）
+      folderIcon.className = 'wsc-folder-glyph' // 样式类
+      folderSlot.append(folderIcon) // 放入槽
+      // —— 前导槽 2：展开三角（默认隐藏，hover 显示，对齐原生 chevron）——
+      const chevronSlot = document.createElement('span') // 三角槽
+      chevronSlot.className = 'wsc-folder-slot wsc-folder-chevron-slot' // 样式类
+      const chevron = document.createElement('span') // 填充三角（原生是 IconTriangleRightFillRegular）
       chevron.setAttribute('data-wsc-folder-chevron', '') // 标记
-      chevron.textContent = '▾' // 初始展开
-      chevron.style.cssText = 'width:12px;text-align:center;opacity:0.7;font-size:9px;' // 小三角
-      const icon = document.createElement('span') // 文件夹图标（纯 CSS 画，不引第三方图标）
-      icon.setAttribute('data-wsc-folder-icon', '') // 标记
+      chevron.className = 'wsc-folder-arrow wsc-folder-open' // 样式类（默认展开，三角朝下）
+      chevronSlot.append(chevron) // 放入槽
+      // —— 文本区（对齐原生 projectText/title：14px/20px、单行省略）——
       const name = document.createElement('span') // 名字
       name.setAttribute('data-wsc-folder-name', '') // 标记
+      name.className = 'wsc-folder-title' // 样式类
       name.textContent = folder.name // 名字文本
-      name.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' // 单行省略
-      const count = document.createElement('span') // 会话数
+      const count = document.createElement('span') // 会话数（原生没有，弱化放右侧）
       count.setAttribute('data-wsc-folder-count', '') // 标记
-      count.style.cssText = 'opacity:0.55;font-size:11px;' // 弱化
+      count.className = 'wsc-folder-count' // 样式类
+      // —— 操作区（对齐原生 rowActions，hover 显示）——
+      const actions = document.createElement('span') // 操作区
+      actions.className = 'wsc-folder-actions' // 样式类
       const add = document.createElement('span') // 新建子文件夹按钮
       add.setAttribute('data-wsc-folder-add', '') // 标记
       add.textContent = '＋' // 加号
       add.setAttribute('title', '在此文件夹下新建子文件夹') // 提示
-      add.style.cssText = 'padding:0 4px;font-size:11px;opacity:0;transition:opacity 120ms;' // 悬停显示
+      add.className = 'wsc-folder-action' // 样式类
       const remove = document.createElement('span') // 删除按钮
       remove.setAttribute('data-wsc-folder-delete', '') // 标记
       remove.textContent = '✕' // 叉号
       remove.setAttribute('title', '删除文件夹（会话回到未分组）') // 提示
-      remove.style.cssText = 'padding:0 4px;font-size:10px;' // 小号
-      header.append(chevron, icon, name, count, add, remove) // 组装
+      remove.className = 'wsc-folder-action' // 样式类
+      actions.append(add, remove) // 放入操作区
+      header.append(folderSlot, chevronSlot, name, count, actions) // 组装（与原生列顺序一致）
       return header // 返回
     }
 
@@ -980,9 +1004,11 @@ window.__ModuleLoader__.load({
      * @returns {void}
      */
     function updateFolderHeader(header, folder, count, collapsed) {
-      const chevron = header.querySelector('[data-wsc-folder-chevron]') // 折叠字形
-      const glyph = collapsed.has(folder.id) ? '▸' : '▾' // 目标字形
-      if (chevron !== null && chevron.textContent !== glyph) chevron.textContent = glyph // 只在变化时写
+      const chevron = header.querySelector('[data-wsc-folder-chevron]') // 展开三角
+      if (chevron !== null && chevron.classList.contains('wsc-folder-open') === collapsed.has(folder.id)) { // 展开态类名需与折叠态相反
+        if (collapsed.has(folder.id)) chevron.classList.remove('wsc-folder-open') // 折叠：去掉展开类（三角朝右）
+        else chevron.classList.add('wsc-folder-open') // 展开：加展开类（三角朝下）
+      }
       if (header.dataset.wscEditing === '1') return // 正在改名：不动内容
       const nameEl = header.querySelector('[data-wsc-folder-name]') // 名字节点
       if (nameEl !== null && nameEl.textContent !== folder.name) nameEl.textContent = folder.name // 只在变化时写
@@ -1008,9 +1034,10 @@ window.__ModuleLoader__.load({
      * 会话行外层还有 span 包裹，所以排序与隐藏都作用在"直接子项"上
      * @param {{ id: string, section: HTMLElement, row: HTMLElement }} entry 工作区区块
      * @param {{id: string, name: string}[]} folders 该工作区的文件夹（按创建顺序）
+     * @param {boolean} workspaceCollapsed 该工作区是否被原生收起
      * @returns {boolean} 该区块是否需要 flex（order 才生效）
      */
-    function renderWorkspaceFolders(entry, folders) {
+    function renderWorkspaceFolders(entry, folders, workspaceCollapsed) {
       const section = entry.section // 区块
       const children = Array.from(section.children) // 直接子元素
       const headers = new Map() // 文件夹 id → 头行
@@ -1064,7 +1091,7 @@ window.__ModuleLoader__.load({
         }
         const indent = `${(depth - 1) * 12}px` // 每层缩进 12px（与原生工作区树一致）
         if (header.style.getPropertyValue('--dsh-wsc-indent') !== indent) header.style.setProperty('--dsh-wsc-indent', indent) // 只在变化时写
-        const want = hiddenFolders.has(folder.id) ? 'none' : '' // 祖先折叠 → 隐藏子文件夹头
+        const want = workspaceCollapsed || hiddenFolders.has(folder.id) ? 'none' : '' // 工作区收起 或 祖先文件夹折叠 → 隐藏文件夹头
         if (header.style.display !== want) header.style.display = want // 只在变化时写
       }
       const workspaceItem = directItemOf(section, entry.row) ?? entry.row // 工作区头行的直接子项
@@ -1109,7 +1136,8 @@ window.__ModuleLoader__.load({
       }
       const flexSections = new Set() // 需要 flex 的区块
       for (const entry of entries) { // 逐区块
-        if (renderWorkspaceFolders(entry, byWorkspace.get(entry.id) ?? [])) flexSections.add(entry.section) // 记录
+        const collapsed = entry.row.getAttribute('aria-expanded') === 'false' // 工作区是否被原生收起（原生行写 aria-expanded）
+        if (renderWorkspaceFolders(entry, byWorkspace.get(entry.id) ?? [], collapsed)) flexSections.add(entry.section) // 记录
       }
       return flexSections // 返回
     }

@@ -123,6 +123,14 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **测试**：`test/folders.check.mjs`（21 项：名字清洗/新建校验/存储清洗/显示顺序/折叠隐藏）；`test/hierarchy.dom.mjs` 增加文件夹渲染、顺序、折叠、删除共 13 项 DOM 断言
 - **验收**：右键建文件夹 → 拖会话进去 → 折叠/展开 → 双击改名 → ✕ 删除后会话回到未归组 → 重启后分组保留 → 会话 cwd 与磁盘目录未变
 
+## 文件夹外观与工作区折叠跟随（2026-12-10，v1.1.23）
+
+- **用户反馈两点**：① 原生工作区（如 Shopping Pick）点收起会折叠，新建的文件夹不跟随；② 新建文件夹外观要跟原生文件夹一致
+- **根因 ①**：文件夹头是我注入的节点，原生 React 收起工作区时不会处理它；需自己按所在工作区的 `aria-expanded` 决定显示/隐藏
+- **修复 ①**：`renderFolders` 读 `entry.row.getAttribute('aria-expanded') === 'false'` 传给 `renderWorkspaceFolders`，工作区收起 → 文件夹头 `display:none`，展开恢复；观察器本来就盯 `aria-expanded`，所以点击后会重绘
+- **修复 ②**：按 DSH `dsh-client-ui-workspace/src/client/rows/Rows.module.css` 的 `.projectRow`/`.slot`/`.title`/`.arrow` 取证，重写文件夹头 DOM 与注入样式：32px 高、`gap:var(--dsh-sidebar-label-gap)`、`border-radius:var(--dsw-radius-md)`、原生 padding 计算式、`--dsw-alias-*` token 配色、14px/20px 标题；前导两个 16x20 槽（默认显文件夹图标、hover 切成实心三角并旋转 90°），操作按钮 hover 显示
+- **验证**：隔离 DSH 真机对比计算样式（高度/字号/颜色/圆角/padding 全部与原生行一致）；收起工作区后文件夹头 display=none、展开恢复，全通过
+
 ## 虚拟文件夹修复与嵌套（2026-12-10，v1.1.22）
 
 - **问题 1（拖会话进文件夹无效）**：取证发现 DSH 的会话/工作区行外面套了一层 `<span>`（HoverCard），`AnimatedRows` 的 flex 直接子项是那个 span；原来把 `order`/`display` 写在 `[data-row-key^="session:"]` 行上不生效。修复：新增 `directItemOf(container, element)` 上溯到直接子项，排序与隐藏一律写在这个 span 上（DOM 冒烟 fixture 也已改为 span 包裹）

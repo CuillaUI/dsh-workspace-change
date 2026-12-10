@@ -160,3 +160,11 @@ homepage: cuillaui.github.io
 | 删除父文件夹 | —— | 子文件夹 `parentId` 置 null 提升顶层；只清指向被删文件夹的会话归属 |
 
 数据新增 `folders[id].parentId`（`normalizeStore` 清洗自引用/成环/跨工作区）。
+
+## 10. 外观对齐与工作区折叠跟随（v1.1.23）
+
+| 项 | 实现 |
+|---|---|
+| 外观 | 按原生 `Rows.module.css` 取证：32px 高、原生 `dsh-sidebar-label-gap`/`dsw-radius-md`/`dsh-sidebar-row-padding`、原生 `--dsw-alias-*` token、14px/20px 标题；前导两槽（文件夹图标 ↔ hover 实心三角，带 90° 旋转动效），操作按钮 hover 显示 |
+| 工作区折叠跟随 | 注入的文件夹头不受原生 React 控制，需按所在工作区行的 `aria-expanded` 自行隐藏/恢复；`renderFolders` 把工作区收起态传入 `renderWorkspaceFolders`，收起 → `display:none` |
+| 验证 | 隔离 DSH 真机对比计算样式全部一致；收起/展开工作区 → 文件夹头隐藏/恢复，通过 |

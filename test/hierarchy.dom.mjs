@@ -30,7 +30,7 @@ const hooked = source // 注入测试钩子（只加计数与少量导出，逻�
   )
   .replace(
     'return { apply, inject, __algo: {',
-    'return { apply, inject, __test: { mount: mountHierarchy, applyNow: applyHierarchyNow, setMap: (value) => { hierarchyMap = value }, setFolders: (folders, assign) => { folderMap = folders; sessionFolderMap = assign }, collapse: (id) => { folderCollapsed.add(id) }, expand: (id) => { folderCollapsed.delete(id) }, applyCount: () => hierarchyApplyCount }, __algo: {',
+    'return { apply, inject, __test: { mount: mountHierarchy, applyNow: applyHierarchyNow, setMap: (value) => { hierarchyMap = value }, setFolders: (folders, assign) => { folderMap = folders; sessionFolderMap = assign }, setExpanded: (id, open) => { const row = document.querySelector(`[data-row-key="workspace:${id}"]`); if (row !== null) row.setAttribute("aria-expanded", open ? "true" : "false") }, collapse: (id) => { folderCollapsed.add(id) }, expand: (id) => { folderCollapsed.delete(id) }, applyCount: () => hierarchyApplyCount }, __algo: {',
   )
 if (!hooked.includes('hierarchyApplyCount += 1')) throw new Error('测试钩子未注入：client.js 结构变了，请同步更新本测试')
 const copyPath = join(tmpdir(), `wsc-client-dom-${process.pid}.mjs`) // 临时副本
@@ -148,6 +148,9 @@ const section1 = sectionOf('ws1') // ws1 区块
 const header1 = section1.querySelector('[data-wsc-folder-header="f1"]') // 文件夹头行
 check(header1 !== null, true, '工作区下出现文件夹头行')
 check(header1.querySelector('[data-wsc-folder-name]').textContent, '归档', '文件夹名渲染正确')
+check(header1.className, 'wsc-folder-row', '文件夹头使用原生对齐的样式类')
+check(header1.querySelector('.wsc-folder-glyph') !== null, true, '文件夹图标渲染（原生文件夹形状）')
+check(header1.querySelector('[data-wsc-folder-chevron]').classList.contains('wsc-folder-open'), true, '默认展开态三角朝下')
 check(header1.querySelector('[data-wsc-folder-count]').textContent, '1', '文件夹显示会话数')
 check(section1.style.display, 'flex', '有文件夹时区块改为 flex（order 才生效）')
 check(header1.style.order, '1', '文件夹排在区块头行之后')
@@ -158,10 +161,18 @@ check(document.querySelector('[data-row-key="overflow:ws1"]').style.order, '4', 
 algo.collapse('f1') // 折叠文件夹
 algo.applyNow()
 check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, 'none', '折叠文件夹隐藏其会话（display 写在包裹 span 上）')
-check(header1.querySelector('[data-wsc-folder-chevron]').textContent, '▸', '折叠字形切换为收起')
+check(header1.querySelector('[data-wsc-folder-chevron]').classList.contains('wsc-folder-open'), false, '折叠后三角去掉展开类（朝右）')
 algo.expand('f1') // 展开
 algo.applyNow()
 check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, '', '展开后会话恢复显示')
+
+// 原生工作区收起/展开 → 文件夹头跟随（用户报告：点收起 agent-skill 时新建文件夹没收起）
+algo.setExpanded('ws1', false)
+algo.applyNow()
+check(header1.style.display, 'none', '原生收起工作区 → 文件夹头隐藏')
+algo.setExpanded('ws1', true)
+algo.applyNow()
+check(header1.style.display, '', '原生展开工作区 → 文件夹头恢复')
 
 algo.setFolders({}, {}) // 删除全部文件夹
 algo.applyNow()
