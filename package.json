@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "dsh-workspace-change",
   "version": "1.1.18",
   "description": "DSH 插件：工作区按活跃度自动倒序、组内会话按活动时间置顶，并提供统一工作区设置中心",

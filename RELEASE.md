@@ -19,7 +19,8 @@
 1. 备份镜像到 `D:\Programs\_backup\`（坑：Programs 后是「反斜杠+下划线」再接 backup），跑一次 prune 预览。
 2. 改代码，每行新增/修改加中文注释。
 3. 版本号 +0.0.1，同步三个文件：`package.json` 的 `version`、`VERSION`、`CHANGELOG.md` 顶部追加一行（YYYY-MM-DD HH:mm 北京时间 + 工作概要）。
-4. 自检：`node --check client.js && node --check index.js`、`node test/sort.check.mjs`、`node test/host.check.mjs`、`npm pack --dry-run`。
+4. 自检：`node --check client.js && node --check index.js`、`node test/package.check.mjs`、`node test/sort.check.mjs`、`node test/host.check.mjs`、`node test/hierarchy.check.mjs`、`npm pack --dry-run`。
+   - **坑（2026-12-10 踩过）**：不要用 PowerShell 的 `Set-Content` / `Out-File` 改 `package.json`、`VERSION` —— Windows PowerShell 5.1 的 `-Encoding UTF8` 会写入 BOM，DSH 解析 JSON 直接报 `Unexpected token '﻿'`，插件显示"包不可用"且完全不加载（侧栏无层级、拖放无反应）。要改就用编辑工具，或 `[System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))`。
 
 ### 步骤 2：发布到 npm
 
