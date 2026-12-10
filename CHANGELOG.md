@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-10 09:57(北京时间) 发布 v1.1.23：npm publish 成功（registry latest=1.1.23、tarball HTTP 200、integrity sha512-mrJvJ5Y…）；GitHub main 推送至 399ab65（从 dddca90 前进 2 个提交）；市场自动收录等待上游扫描
 2026-12-10 09:52(北京时间) 发布前核查：三处目录同步到 1.1.23 —— agent-skill 源 / profile desktop 安装副本（补同步 VERSION）/ G:\SYSTEM\skill\dsh-workspace-change 备份（上一轮漏同步，已整目录覆盖）；源与 G 盘全量哈希一致、profile 运行时 9 个文件哈希一致
 2026-12-10 09:45(北京时间) 文件夹头外观完全对齐原生工作区行（32px 高、原生 token 配色/圆角/padding、14px 标题、文件夹图标 hover 切三角、填充三角旋转动效、操作按钮 hover 显示）；修复"原生收起工作区后新建文件夹不跟随收起"——文件夹头按所在工作区 aria-expanded 隐藏/恢复；版本 1.1.22 → 1.1.23
 2026-12-10 09:30(北京时间) 发布 v1.1.22：三处目录（agent-skill 源 / profile desktop / G 盘 skill 备份）全部同步至 1.1.22；GitHub 推送 15 个提交（217a82b）；npm 发布成功（registry latest=1.1.22、tarball HTTP 200）；市场自动收录等待上游扫描
