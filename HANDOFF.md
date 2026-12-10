@@ -100,15 +100,17 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 
 ## 虚拟父子工作区（2026-12-10，v1.1.17）
 
+> ⚠️ **本节是被取代的初版实现**：渲染、折叠、拖放都在 v1.1.18 重写了（见下一节），这里只保留数据/API 设计作为历史记录。
+
 - **需求**：把已注册工作区拖成另一个工作区的子级（最多 5 层），只改显示，磁盘路径零改动
 - **数据**：`settings.json` 新增 `hierarchy: {子id: 父id}`；`normalizeStore` 清洗非字符串/自引用
 - **API**：`POST /api/workspace-change/hierarchy`，`{action:'list'}` 读、`{action:'set',childId,parentId|null}` 写；拒绝 self-reference / cycle / too-deep / child-not-found / parent-not-found
-- **纯函数**：`MAX_HIERARCHY_DEPTH=5`、`depthOf`、`subtreeDepth`、`validateHierarchySet`（index.js）；`hierarchyRows`、`hiddenByCollapse`（client.js）
-- **渲染**：`[data-slot="sidebar.workspaces"]` 内 `[data-row-key^="workspace:"]` 行按深度加 padding-left（每层 16px）+ 左边框；有子节点者插折叠箭头（点击切换整棵子树显示）
-- **拖放**：自定义 MIME `application/x-wsc-workspace` 隔离原生会话排序的 `text/plain`；dragstart 捕获阶段写入，drop 时调用 set
+- **纯函数**：`MAX_HIERARCHY_DEPTH=5`、`depthOf`、`subtreeDepth`、`validateHierarchySet`（index.js）
+- **渲染（已废弃）**：起初是"行加 padding-left（每层 16px）+ 左边框 + 自制折叠箭头"，这个写法会自激死循环，v1.1.18 已全部换掉
+- **拖放**：自定义 MIME `application/x-wsc-workspace` 隔离原生 `text/plain`；dragstart 捕获阶段写入，drop 时调用 set（v1.1.18 沿用）
 - **边界**：仅原生"工作区"视图生效；"文件夹浏览"模式（workspace-browser 自绘）不生效，映射数据保留
-- **测试**：`test/hierarchy.check.mjs`（18 项：深度/子树/校验/存储归一化）、`test/sort.check.mjs` 追加 4 项层级渲染用例
-- **验收清单**：拖 DS BOT 到 agent-skill → 缩进出现 → 折叠箭头工作 → 重启保持 → workspace.json 的 path 未变 → 拖第 6 层被拒
+- **测试（已更新）**：层级用例现在集中在 `test/hierarchy.check.mjs`，`test/sort.check.mjs` 不再混放
+- **验收清单（已更新）**：见 v1.1.18 节与 `RELEASE.md` 的"发布前验收"
 
 ## 虚拟父子工作区修复（2026-12-10，v1.1.18）
 

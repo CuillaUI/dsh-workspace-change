@@ -91,10 +91,10 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 
 | 文件 | 职责 |
 |------|------|
-| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型 |
-| `client.js` | 客户端半：活跃度排序（G1/G2，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框 |
+| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models,hierarchy}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型、层级校验（自引用/成环/5 层深度） |
+| `client.js` | 客户端半：活跃度排序（G1/G2，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、虚拟父子层级（缩进、CSS order 排序、跟随原生 `aria-expanded` 折叠、自定义 MIME 拖放） |
 | `cordis.patch.yml` | bundle patch（profile 插件树插入） |
-| `test/` | 离线检查（排序算法 11 项 + 宿主半 24 项，`node test/*.mjs` 直接运行） |
+| `test/` | 离线检查（排序、宿主半、层级映射/顺序/调度器、包元数据；另有需要 jsdom 的可选 DOM 冒烟） |
 
 设计原则：只走公开 service 命令与 slot 契约（`ctx.workspaces`、`ctx.sessions`、`ctx.slots`、`ctx.contextMenus`、`ctx.llm.listModels`、`agentPresets`、`permissionPresets`），全部服务防御式取用；会话日志保持权威，插件只写标准事件。
 
@@ -102,8 +102,11 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 
 ```sh
 node --check client.js && node --check index.js
-node test/sort.check.mjs   # 排序算法（无依赖）
-node test/host.check.mjs   # 宿主半纯函数（无依赖）
+node test/package.check.mjs     # 包元数据：无 BOM / JSON 可解析 / 版本一致 / files 齐全（无依赖）
+node test/sort.check.mjs        # 排序算法（无依赖）
+node test/host.check.mjs        # 宿主半纯函数（无依赖）
+node test/hierarchy.check.mjs   # 层级映射、显示顺序、帧调度器（无依赖）
+WSC_JSDOM=<jsdom 目录> node test/hierarchy.dom.mjs   # 可选 DOM 冒烟（需要 jsdom）
 ```
 
 ## 许可证

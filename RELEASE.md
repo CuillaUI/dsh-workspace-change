@@ -19,8 +19,14 @@
 1. 备份镜像到 `D:\Programs\_backup\`（坑：Programs 后是「反斜杠+下划线」再接 backup），跑一次 prune 预览。
 2. 改代码，每行新增/修改加中文注释。
 3. 版本号 +0.0.1，同步三个文件：`package.json` 的 `version`、`VERSION`、`CHANGELOG.md` 顶部追加一行（YYYY-MM-DD HH:mm 北京时间 + 工作概要）。
-4. 自检：`node --check client.js && node --check index.js`、`node test/package.check.mjs`、`node test/sort.check.mjs`、`node test/host.check.mjs`、`node test/hierarchy.check.mjs`、`npm pack --dry-run`。
+4. 自检：`node --check client.js && node --check index.js`、`node test/package.check.mjs`、`node test/sort.check.mjs`、`node test/host.check.mjs`、`node test/hierarchy.check.mjs`、`npm pack --dry-run`；改了层级渲染再跑一次 DOM 冒烟 `WSC_JSDOM=<jsdom 目录> node test/hierarchy.dom.mjs`（需要 jsdom，仓库不装依赖）。
    - **坑（2026-12-10 踩过）**：不要用 PowerShell 的 `Set-Content` / `Out-File` 改 `package.json`、`VERSION` —— Windows PowerShell 5.1 的 `-Encoding UTF8` 会写入 BOM，DSH 解析 JSON 直接报 `Unexpected token '﻿'`，插件显示"包不可用"且完全不加载（侧栏无层级、拖放无反应）。要改就用编辑工具，或 `[System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))`。
+5. 同步本机 DSH 安装副本：profile 用 `file:D:/Programs/agent-skill/dsh-workspace-change` 依赖，pnpm hoisted 会**复制一份**到 `C:\Users\zuime\.dsh\profiles\desktop\node_modules\dsh-workspace-change\`。改完要一起覆盖（`client.js`、`index.js`、`package.json`、`README.md`），逐文件比对 SHA256 一致后再重启 DSH 验证。
+6. 回退预案：出问题就**两处同时**换回（仓库 `git reset --hard <上一个好提交>` + 安装副本覆盖），只改一处重启后仍加载旧代码。
+
+### 步骤 1.5：发布前验收（本机）
+
+重启 DSH 后逐条确认：插件页显示运行中（不是"包不可用"）、侧栏层级缩进/顺序正确、拖放能建立父子、点父行能连带收起、右键能解除、重启后关系仍在。
 
 ### 步骤 2：发布到 npm
 

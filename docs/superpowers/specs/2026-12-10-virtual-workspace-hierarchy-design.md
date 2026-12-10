@@ -118,8 +118,10 @@ homepage: cuillaui.github.io
 | 自身写入 | 会再次触发观察器 | 写入前 `observer.disconnect()`，写完 `observe()` |
 | 缩进 | 直接改行 `paddingLeft` | 注入一条 `[data-row-key^="workspace:"]` 规则，在原生 padding 表达式后追加插件变量 `--dsh-wsc-indent`（与 React 管的 `--dsh-workspace-indent` 解耦） |
 | 显示顺序 | 不处理（子级留在原位置） | 容器临时 `display:flex; flex-direction:column` + 逐块 `order`，**不移动 DOM 节点**（移动会让 React 的兄弟节点失配并抛 `NotFoundError`） |
-| 折叠隐藏 | 只隐藏行，子级会话仍显示 | 隐藏整个区块（含其会话行） |
+| 折叠 | 自制箭头，只折叠虚拟子树；点父行收起时子级不跟随 | **跟随原生 `aria-expanded`**：点父行收起/展开，虚拟子级一并收起/展开；只对用户点过的行跟随（DSH 默认 `groupExpansion[key] = false`，一开始就跟随会把刚拖进来的子级藏起来）；自制箭头已移除 |
+| 折叠范围 | 只隐藏头行，子级会话仍显示 | 隐藏整个区块（含其会话行） |
 | 解除关系 | 拖到自己身上（实际做不到） | 右键菜单"移出父工作区" |
 | 变量继承 | —— | `--dsh-wsc-indent` 始终显式写（含 `0px`），否则原生子级会继承父区块的额外缩进 |
+| 加载校验 | —— | `package.json` 曾被写入 BOM 导致 DSH 报"包不可用"，已加 `test/package.check.mjs`（无 BOM / JSON 可解析 / 版本一致 / files 齐全） |
 
-回归测试：`test/hierarchy.check.mjs` 覆盖深度、折叠隐藏、显示顺序、映射清洗，以及"50 次请求合并为 1 帧、执行中再请求顺延下一帧"的调度器用例。
+回归测试：`test/hierarchy.check.mjs` 覆盖深度、折叠隐藏、显示顺序、映射清洗，以及"50 次请求合并为 1 帧、执行中再请求顺延下一帧"的调度器用例；`test/hierarchy.dom.mjs` 用 jsdom 搭真实树结构跑 DOM 冒烟（缩进/顺序/跟随原生收起展开/结构变动只触发一轮且不再排队），需要本机有 jsdom，缺省自动跳过。

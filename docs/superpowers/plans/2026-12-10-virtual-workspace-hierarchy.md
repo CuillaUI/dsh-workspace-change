@@ -9,6 +9,8 @@ homepage: cuillaui.github.io
 
 # 虚拟父子工作区（最多 5 层）实现计划
 
+> ⚠️ **历史计划，实现已修订（2026-12-10）**：本文中"行加 padding-left / 插自制折叠箭头 / 观察器里直接 applyHierarchyDom"等写法会造成观察器自激死循环，已于 v1.1.18 全部重写；实际实现以 `docs/superpowers/specs/2026-12-10-virtual-workspace-hierarchy-design.md` 第 7 节"实现修订"为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让用户把已注册工作区拖放到另一个工作区下，形成最多 5 层的虚拟父子显示层级，磁盘路径零改动。

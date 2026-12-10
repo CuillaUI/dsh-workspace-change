@@ -47,6 +47,15 @@ Community plugin, not an official DeepSeek AI product.
 - A "**Recent conversations**" module is embedded at the top of the workspace block: a global view of the five most recent conversations (across workspaces, by last activity). Each row shows only the first 10 characters of the title; click to open the session directly. A "collapse" button on the title row folds the list; it scrolls naturally with the sidebar.
 - Read-only shortcut area: it does not change conversations' directory ownership or workspace grouping.
 
+### Workspace hierarchy
+
+- Drag one workspace row **onto** another and it becomes its child (up to 5 levels): the child row is indented to its depth and **moves directly below its parent**.
+- **Collapse follows DSH natively**: collapsing a parent row (click it) also collapses its virtual children; expanding brings them back.
+- Right-click a child workspace → "**Move out of parent**" to detach it; the whole subtree returns to its original place.
+- Display-only: **paths on disk and session ownership never change**; detaching restores the flat list.
+- Only the native "Workspaces" view; the folder-browsing view is not supported.
+- Dragging a workspace row now builds a hierarchy instead of reordering workspaces; session drag reordering is unaffected.
+
 ## Installation
 
 Requires DSH `>=0.2.2-rc.5 <0.3.0-0` (Web UI + plugin support).
@@ -83,10 +92,10 @@ Turning a switch off restores that dimension's native manual sorting. Per-worksp
 
 | File | Role |
 |------|------|
-| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), switching already-open sessions to the new model after save |
-| `client.js` | Client half: activity sorting (G1/G2, input-driven), `settings.section` settings page, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialog |
+| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models,hierarchy}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), switching already-open sessions to the new model after save, hierarchy validation (self-reference / cycle / 5-level depth) |
+| `client.js` | Client half: activity sorting (G1/G2, input-driven), `settings.section` settings page, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialog, virtual workspace hierarchy (indent, CSS-order placement, collapse following the native `aria-expanded`, drag-to-nest with a custom MIME) |
 | `cordis.patch.yml` | Bundle patch (inserted into the profile plugin tree) |
-| `test/` | Offline checks (11 sorting algorithm cases + 24 host-half cases, run with `node test/*.mjs`) |
+| `test/` | Offline checks (sorting, host-half, hierarchy mapping/order/scheduler, package metadata; optional jsdom DOM smoke) |
 
 Design principle: only public service commands and slot contracts (`ctx.workspaces`, `ctx.sessions`, `ctx.slots`, `ctx.contextMenus`, `ctx.llm.listModels`, `agentPresets`, `permissionPresets`), all services accessed defensively; the session log stays authoritative, and the plugin only writes standard events.
 
@@ -94,8 +103,11 @@ Design principle: only public service commands and slot contracts (`ctx.workspac
 
 ```sh
 node --check client.js && node --check index.js
-node test/sort.check.mjs   # sorting algorithm (no dependencies)
-node test/host.check.mjs   # host-half pure functions (no dependencies)
+node test/package.check.mjs      # package metadata: no BOM, valid JSON, version/files consistency
+node test/sort.check.mjs         # sorting algorithm (no dependencies)
+node test/host.check.mjs         # host-half pure functions (no dependencies)
+node test/hierarchy.check.mjs    # hierarchy mapping, display order, frame scheduler (no dependencies)
+WSC_JSDOM=<dir>/node_modules/jsdom node test/hierarchy.dom.mjs   # optional DOM smoke (needs jsdom)
 ```
 
 ## License

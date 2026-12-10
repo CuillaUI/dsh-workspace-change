@@ -2,6 +2,6 @@ url: https://github.com/CuillaUI/dsh-workspace-change
 name: CuillaUI/dsh-workspace-change
 category: usage
 description:
-  en: 'Sorts DSH workspaces and sessions by activity and adds per-workspace session defaults with a right-click settings shortcut.'
-  zh: 按活跃度排列 DSH 工作区与会话，提供每工作区会话默认设置与右键设置入口。
+  en: 'Sorts DSH workspaces and sessions by activity, adds per-workspace session defaults with a right-click settings shortcut, and lets you drag a workspace under another as a virtual parent-child hierarchy (display only, disk paths untouched).'
+  zh: 按活跃度排列 DSH 工作区与会话，提供每工作区会话默认设置与右键设置入口，并可把工作区拖到另一个工作区下形成虚拟父子层级（只改显示，磁盘路径不变）。
 icon: https://raw.githubusercontent.com/CuillaUI/dsh-workspace-change/main/icon-256.png
