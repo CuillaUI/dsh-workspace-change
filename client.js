@@ -24,6 +24,13 @@ window.__ModuleLoader__.load({
       + gearTeeth // 八齿
       + '<circle cx="12" cy="12" r="2.6"/></svg>') // 中心孔（齿轮特征）
 
+    /** 文件夹图标（自绘描边文件夹，专供"新建文件夹"菜单项，避免和工作区设置图标混淆） */
+    const FOLDER_ICON_SRC = 'data:image/svg+xml,' + encodeURIComponent( // URL 编码避免特殊字符
+      '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" ' // SVG 外壳
+      + 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' // 描边风格，跟随主题色
+      + '<path d="M3 6.9A1.9 1.9 0 0 1 4.9 5h4.3l2.1 2.3h7.8A1.9 1.9 0 0 1 21 9.2v8.9A1.9 1.9 0 0 1 19.1 20H4.9A1.9 1.9 0 0 1 3 18.1z"/>' // 文件夹主体（含左上角标签页）
+      + '</svg>') // 结束
+
     // —— 常量配置 ——
     const CONFIG_KEY = 'dsh-workspace-change:config:v1'; // 插件配置的 localStorage 持久化键
     const DEBOUNCE_MS = 300; // 快照变化后的防抖延迟（毫秒），合并连续抖动
@@ -1678,7 +1685,8 @@ window.__ModuleLoader__.load({
       }, 'dsh-workspace-change.settings-section') // 生命周期标签
       // —— P5 右键菜单直入：工作区行"工作区设置"项 + overlay 对话框 ——
       ctx.slots.inject('contextMenu.icon', function* () { // 图标注册（keyed 槽，对齐原生菜单项图标）
-        yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-settings' }, WorkspaceChangeIcon) // key → 图标组件
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-settings' }, WorkspaceChangeIcon) // key → 齿轮（工作区设置）
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-folder' }, WorkspaceChangeIcon) // key → 文件夹（新建文件夹）
       }, 'dsh-workspace-change.menu-icon')
       ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = workspace，形状见 ui-workspace 契约）
         id: 'workspace-change', // 贡献命名空间 id
@@ -1705,7 +1713,7 @@ window.__ModuleLoader__.load({
           actions.push({ // 动作：在该工作区下新建虚拟文件夹
             id: 'create-folder', // 动作 id
             label: '新建文件夹', // 菜单文案
-            icon: { key: 'workspace-change-settings', src: WORKSPACE_CHANGE_ICON_SRC }, // 复用同一图标
+            icon: { key: 'workspace-change-folder', src: FOLDER_ICON_SRC }, // 文件夹图标（与工作区设置的齿轮区分开）
             run: () => { void createFolder(target.workspaceId) }, // 建完直接进入改名
           })
           return actions // 返回动作列表
