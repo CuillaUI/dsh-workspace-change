@@ -123,4 +123,5 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
   6. 解除关系改为右键"移出父工作区"（原"拖到自己身上"实际无法完成）
 - **回归测试**：`test/hierarchy.check.mjs` 追加客户端用例（映射清洗、深度、折叠隐藏、显示顺序、调度器合并/顺延/flush），共 42 项
 - **第二个坑（同日）**：改版本时用 PowerShell `Set-Content -Encoding UTF8` 重写 `package.json`，Windows PowerShell 5.1 写入了 BOM；DSH 加载器 `JSON.parse` 报 `Unexpected token '﻿'`，插件状态显示"包不可用/未运行"，表现就是侧栏没有层级、拖放毫无反应、插件像"消失"了。已于 1.1.18 清除 BOM，并新增 `test/package.check.mjs` 守住（无 BOM / JSON 可解析 / 版本一致 / files 齐全）
+- **折叠联动**：改成跟随原生 `aria-expanded` —— 用户点过的行才跟随（`hierarchyToggled` 集合），否则 DSH 默认 `groupExpansion[key] = false` 会把刚拖进来的子级直接藏起来；观察器因此增加了 `attributes: ['aria-expanded']`；自制的折叠箭头已移除（它只折叠虚拟子树，会跟原生手势打架）
 - **新增踩坑记录**：改本插件版本必须同时更新仓库和 profile 里 `node_modules` 的拷贝（profile 用 `file:D:/Programs/agent-skill/dsh-workspace-change`，pnpm hoisted 复制一份）；回退时两处都要换，否则重启仍加载旧代码

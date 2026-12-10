@@ -40,15 +40,15 @@ const dom = new JSDOM(`<!doctype html><html><head></head><body>
   <div data-slot="sidebar.workspaces">
     <div role="tree" id="tree">
       <div class="groupSection" style="--dsh-workspace-indent:0px">
-        <span class="anchor"><div data-row-key="workspace:ws1" role="treeitem"><span>folder</span></div></span>
+        <span class="anchor"><div data-row-key="workspace:ws1" role="treeitem" aria-expanded="false"><span>folder</span></div></span>
         <div data-row-key="session:s1" role="treeitem"></div>
       </div>
       <div class="groupSection" style="--dsh-workspace-indent:0px">
-        <span class="anchor"><div data-row-key="workspace:ws2" role="treeitem"><span>folder</span></div></span>
+        <span class="anchor"><div data-row-key="workspace:ws2" role="treeitem" aria-expanded="false"><span>folder</span></div></span>
         <div data-row-key="session:s2" role="treeitem"></div>
       </div>
       <div class="groupSection" style="--dsh-workspace-indent:0px">
-        <span class="anchor"><div data-row-key="workspace:ws3" role="treeitem"><span>folder</span></div></span>
+        <span class="anchor"><div data-row-key="workspace:ws3" role="treeitem" aria-expanded="false"><span>folder</span></div></span>
       </div>
     </div>
   </div>
@@ -100,17 +100,26 @@ check(tree.style.display, 'flex', '有层级时树改为 flex 列布局')
 check(sectionOf('ws1').style.order, '0', '父级排 0')
 check(sectionOf('ws2').style.order, '1', '子级紧跟父级排 1')
 check(sectionOf('ws3').style.order, '2', '其余工作区顺延')
-check(rowOf('ws1').querySelector('[data-wsc-collapse]') !== null, true, '父级出现折叠箭头')
-check(rowOf('ws2').querySelector('[data-wsc-collapse]'), null, '无子级不插箭头')
+check(rowOf('ws1').getAttribute('aria-expanded'), 'false', '测试初始为原生默认收起态')
+check(document.querySelectorAll('[data-wsc-collapse]').length, 0, '不再注入自制折叠箭头（跟原生走）')
 check(document.querySelectorAll('style[data-wsc-style]').length, 1, '样式只注入一次')
 
-const click = (id) => { rowOf(id).querySelector('[data-wsc-collapse]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })) } // 点箭头
-click('ws1') // 折叠
-check(sectionOf('ws2').style.display, 'none', '折叠父级隐藏子级区块（含其会话行）')
-check(rowOf('ws1').querySelector('[data-wsc-collapse]').textContent, '▸', '箭头切到折叠态字形')
+// 原生默认收起时，刚拖进来的子级不能被藏起来（用户还没点过这一行）
+check(sectionOf('ws2').style.display, '', '用户没点过父行前，子级保持显示')
+
+// 用户点父行 → 原生收起 → 子树一并收起
+rowOf('ws1').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })) // 标记为"用户操作过"
+rowOf('ws1').setAttribute('aria-expanded', 'false') // 模拟原生收起（真实 DSH 由 React 写）
+await new Promise((resolve) => { setTimeout(resolve, 20) }) // 等观察器送达
+drain() // 执行对齐
+check(sectionOf('ws2').style.display, 'none', '原生收起父行 → 虚拟子级一并收起')
 check(sectionOf('ws3').style.display, '', '无关区块不受影响')
-click('ws1') // 展开
-check(sectionOf('ws2').style.display, '', '展开后子级区块恢复')
+
+// 再点开 → 子树恢复
+rowOf('ws1').setAttribute('aria-expanded', 'true') // 模拟原生展开
+await new Promise((resolve) => { setTimeout(resolve, 20) }) // 等观察器送达
+drain() // 执行对齐
+check(sectionOf('ws2').style.display, '', '原生展开父行 → 虚拟子级恢复')
 
 algo.setMap({}) // 解除全部关系
 algo.applyNow()

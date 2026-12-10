@@ -618,8 +618,9 @@ window.__ModuleLoader__.load({
     let hierarchyStyleReady = false // 缩进样式是否已注入
     let hierarchyDragChild = null // 拖动中的子工作区 id（null = 没有进行中的拖动）
     let hierarchyDragTarget = null // 当前高亮的放置目标行
+    const hierarchyToggled = new Set() // 用户点过的行：之后折叠态跟随原生展开/收起
     const HIERARCHY_MIME = 'application/x-wsc-workspace' // 拖放自定义 MIME（与原生 text/plain 隔离）
-    const HIERARCHY_OBSERVE = { childList: true, subtree: true } // 只观察结构，不观察属性（避免自身写入触发回环）
+    const HIERARCHY_OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] } // 结构变动 + 原生展开态
 
     /** 帧调度器：观察器只 request，真正的 DOM 写入都在这里合并执行 */
     const hierarchyScheduler = createFrameScheduler(
@@ -702,7 +703,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 应用层级：缩进、折叠隐藏、折叠箭头、显示顺序
+     * 把折叠态对齐到用户操作过的原生行
+     * 没被点过的行保持展开：原生默认是收起的，若一开始就跟随会把刚拖进来的子级藏起来
+     * @param {{ id: string, row: HTMLElement }[]} entries 区块
+     * @returns {void}
+     */
+    function syncCollapseWithNative(entries) {
+      for (const { id, row } of entries) { // 逐行对齐
+        if (!hierarchyToggled.has(id)) continue // 用户没点过这一行：保持插件自己的展开态
+        if (row.getAttribute('aria-expanded') === 'false') hierarchyCollapsed.add(id) // 原生收起 → 子树一并收起
+        else hierarchyCollapsed.delete(id) // 原生展开 → 子树展开
+      }
+    }
+
+    /**
+     * 应用层级：缩进、折叠隐藏、显示顺序
      * 全程只在调度器里执行，观察器已断开，自身写入不会再触发观察器
      * @returns {void}
      */
@@ -735,36 +750,13 @@ window.__ModuleLoader__.load({
         if (present.has(childId) && present.has(parentId)) live[childId] = parentId // 双方都在场
       }
       const depths = hierarchyDepths(live, ids) // 深度表
+      syncCollapseWithNative(entries) // 先把折叠态对齐原生展开/收起
       const hidden = hiddenByCollapse(live, hierarchyCollapsed) // 折叠隐藏集合
-      const children = new Set(Object.values(live)) // 有虚拟子级的节点
       for (const entry of entries) { // 逐区块渲染
-        const { id, section, row } = entry // 拆解
+        const { id, section } = entry // 拆解
         writeHierarchyIndent(section, depths.get(id) ?? 1) // 缩进
-        const shouldHide = hidden.has(id) // 是否被折叠隐藏
-        const wantDisplay = shouldHide ? 'none' : '' // 目标 display
+        const wantDisplay = hidden.has(id) ? 'none' : '' // 目标 display
         if (section.style.display !== wantDisplay) section.style.display = wantDisplay // 只在变化时写
-        const arrow = row.querySelector('[data-wsc-collapse]') // 已有箭头
-        if (!children.has(id)) { // 没有虚拟子级
-          arrow?.remove() // 移除箭头
-          continue // 下一个
-        }
-        const glyph = hierarchyCollapsed.has(id) ? '▸' : '▾' // 折叠状态字形
-        if (arrow === null) { // 需要新建
-          const created = document.createElement('span') // 箭头节点
-          created.setAttribute('data-wsc-collapse', id) // 标记归属
-          created.style.cssText = 'flex:none;display:inline-flex;align-items:center;justify-content:center;width:12px;height:20px;margin-inline-end:2px;cursor:pointer;font-size:9px;line-height:1;color:var(--dsw-alias-label-tertiary,#8a8f99);' // 与行内图标同尺寸
-          created.textContent = glyph // 初始字形
-          created.addEventListener('click', (event) => { // 点击切换折叠
-            event.preventDefault() // 不触发行内点击
-            event.stopPropagation() // 不触发原生展开/收起
-            if (hierarchyCollapsed.has(id)) hierarchyCollapsed.delete(id) // 展开
-            else hierarchyCollapsed.add(id) // 折叠
-            hierarchyScheduler.flush() // 立即重绘
-          })
-          row.insertBefore(created, row.firstChild) // 插到行首
-        } else if (arrow.textContent !== glyph) { // 已有箭头且状态变了
-          arrow.textContent = glyph // 只改字形
-        }
       }
       applyHierarchyOrder(tree, entries, live) // 显示顺序
     }
@@ -937,6 +929,12 @@ window.__ModuleLoader__.load({
       tree.addEventListener('dragend', () => { // 拖动结束（含取消）
         hierarchyDragChild = null // 复位
         clearHierarchyHighlight() // 清高亮
+      }, true)
+      tree.addEventListener('click', (event) => { // 原生展开/收起发生在行上，这里只做登记
+        const id = idOf(rowOf(event.target)) // 被点的行
+        if (id === '') return // 不是真实工作区
+        hierarchyToggled.add(id) // 之后这一行的折叠态跟随原生
+        hierarchyScheduler.request() // 等原生把 aria-expanded 改好后对齐一次
       }, true)
     }
 
@@ -1206,7 +1204,6 @@ window.__ModuleLoader__.load({
           hierarchyBound = null // 复位
           hierarchyDragChild = null // 复位
           clearHierarchyHighlight() // 清掉可能残留的高亮
-          for (const el of document.querySelectorAll('[data-wsc-collapse]')) el.remove() // 移除注入箭头
           for (const el of document.querySelectorAll('[data-wsc-style]')) el.remove() // 移除注入样式
           hierarchyStyleReady = false // 复位样式标记
         }, 'dsh-workspace-change.hierarchy')
