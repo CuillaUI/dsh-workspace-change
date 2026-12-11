@@ -153,3 +153,11 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **第二个坑（同日）**：改版本时用 PowerShell `Set-Content -Encoding UTF8` 重写 `package.json`，Windows PowerShell 5.1 写入了 BOM；DSH 加载器 `JSON.parse` 报 `Unexpected token '﻿'`，插件状态显示"包不可用/未运行"，表现就是侧栏没有层级、拖放毫无反应、插件像"消失"了。已于 1.1.18 清除 BOM，并新增 `test/package.check.mjs` 守住（无 BOM / JSON 可解析 / 版本一致 / files 齐全）
 - **折叠联动**：改成跟随原生 `aria-expanded` —— 用户点过的行才跟随（`hierarchyToggled` 集合），否则 DSH 默认 `groupExpansion[key] = false` 会把刚拖进来的子级直接藏起来；观察器因此增加了 `attributes: ['aria-expanded']`；自制的折叠箭头已移除（它只折叠虚拟子树，会跟原生手势打架）
 - **新增踩坑记录**：改本插件版本必须同时更新仓库和 profile 里 `node_modules` 的拷贝（profile 用 `file:D:/Programs/agent-skill/dsh-workspace-change`，pnpm hoisted 复制一份）；回退时两处都要换，否则重启仍加载旧代码
+
+## 新会话置顶（2026-12-11，v1.1.24）
+
+- **用户反馈**：工作区已建有虚拟文件夹时，在该工作区新建会话不会自动升到该工作区最上面，仍排在虚拟文件夹下面
+- **根因**：`folderLayout` 固定"未归组会话排最后"，而新建会话（原生 append 到区块末尾 + 未归组）永远进不了文件夹之前的位置；G2 排序只在会话之间排序，不跨文件夹维度
+- **修复**：`folderLayout(folders, sessionIds, assign, collapsed, activity)` 新增活动时间表参数——未归组里 updatedAt 最大的会话提到所有文件夹之前（"最新会话置顶"），其余未归组仍排文件夹后；活动表 `sessionActivity`（模块级 Map）由 apply() 的快照回调持续刷新（放在 inputArmed 判断之前，与解锁状态无关）；无活动数据/空表保持旧布局（向后兼容）；最新会话在文件夹内时不触发提顶（提顶只作用于未归组）
+- **测试**：folders.check.mjs 补 4 项用例（提顶生效/无数据兼容/空表兼容/文件夹内最新不提顶），全套通过；hierarchy.dom.mjs 因本机无 jsdom 跳过（环境限制，非回归）；host.check.mjs 第 75 行失败为改动前既有问题（备份副本同样报错，normalizeStore 对坏 preset 记录的保留策略与测试期望不一致），未在本次扩大范围
+- **验收**：重启 DSH → 在有文件夹的工作区新建会话 → 新会话应出现在该工作区最上面（所有文件夹之上）；会话活动更新后置顶者跟随切换

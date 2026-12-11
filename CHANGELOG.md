@@ -9,6 +9,7 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-11 13:40(北京时间) 修复：工作区建有虚拟文件夹时新建会话不置顶——folderLayout 新增 activity 参数，未归组里活动时间最新的会话提到所有文件夹之前（新会话升到该工作区最上面）；sessionActivity 表由 sessions 快照持续刷新（与解锁状态无关）；无活动数据时保持旧布局向后兼容；folders.check.mjs 补 4 项用例（原布局兼容/空表/文件夹内最新不提顶）；版本 1.1.23 → 1.1.24，三处目录已同步
 2026-12-10 09:57(北京时间) 发布 v1.1.23：npm publish 成功（registry latest=1.1.23、tarball HTTP 200、integrity sha512-mrJvJ5Y…）；GitHub main 推送至 399ab65（从 dddca90 前进 2 个提交）；市场自动收录等待上游扫描
 2026-12-10 09:52(北京时间) 发布前核查：三处目录同步到 1.1.23 —— agent-skill 源 / profile desktop 安装副本（补同步 VERSION）/ G:\SYSTEM\skill\dsh-workspace-change 备份（上一轮漏同步，已整目录覆盖）；源与 G 盘全量哈希一致、profile 运行时 9 个文件哈希一致
 2026-12-10 09:45(北京时间) 文件夹头外观完全对齐原生工作区行（32px 高、原生 token 配色/圆角/padding、14px 标题、文件夹图标 hover 切三角、填充三角旋转动效、操作按钮 hover 显示）；修复"原生收起工作区后新建文件夹不跟随收起"——文件夹头按所在工作区 aria-expanded 隐藏/恢复；版本 1.1.22 → 1.1.23

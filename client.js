@@ -487,14 +487,15 @@ window.__ModuleLoader__.load({
 
     /**
      * 计算一个工作区区块里文件夹与会话的显示顺序（支持文件夹嵌套）
-     * 布局：根文件夹按创建顺序，每个文件夹后紧跟其子文件夹（递归）与该文件夹的会话，未归组会话排最后
+     * 布局：最新未归组会话置顶 → 根文件夹按创建顺序，每个文件夹后紧跟其子文件夹（递归）与该文件夹的会话，未归组会话排最后
      * @param {{id: string, parentId?: string|null}[]} folders 该工作区的文件夹（已排序）
      * @param {readonly string[]} sessionIds 会话 id（原生顺序）
      * @param {Record<string, string>} assign 会话 id → 文件夹 id
      * @param {Set<string>} collapsed 已折叠的文件夹
+     * @param {Map<string, number>|undefined} activity 会话 id → updatedAt（缺省不启用提顶）
      * @returns {{order: string[], hidden: Set<string>}} order 里以 `folder:`/`session:` 前缀区分
      */
-    function folderLayout(folders, sessionIds, assign, collapsed) {
+    function folderLayout(folders, sessionIds, assign, collapsed, activity) {
       const known = new Set(folders.map((folder) => folder.id)) // 本工作区的文件夹集合
       const byFolder = new Map() // 文件夹 id → 会话 id 列表
       const rest = [] // 未归组会话
@@ -506,6 +507,16 @@ window.__ModuleLoader__.load({
           else bucket.push(sessionId) // 追加
         } else rest.push(sessionId) // 未归组
       }
+      // 找出未归组里活动时间最新的会话（严格大于保持稳定；无活动数据时不提顶，退回旧布局）
+      let top = -1 // 最新会话在 rest 中的下标（-1 = 不提顶）
+      let topRank = -Infinity // 当前最大活动时间
+      if (activity !== undefined && rest.length > 0) { // 有活动数据才参与判定
+        for (let i = 0; i < rest.length; i += 1) { // 遍历未归组会话
+          const rank = activity.get(rest[i]) ?? -Infinity // 该会话活动时间（缺失按沉底）
+          if (rank > topRank) { topRank = rank; top = i } // 更新最新（同分保持先出现者）
+        }
+      }
+      const restTail = top >= 0 ? [...rest.slice(0, top), ...rest.slice(top + 1)] : rest // 除提顶者外的其余未归组（保持原顺序）
       const childrenOf = new Map() // 父文件夹 id → 子文件夹列表
       const roots = [] // 顶层文件夹
       for (const folder of folders) { // 分类父子
@@ -519,6 +530,7 @@ window.__ModuleLoader__.load({
       const order = [] // 显示序列
       const hidden = new Set() // 折叠隐藏的会话
       const hiddenFolders = new Set() // 折叠隐藏的文件夹头（祖先被折叠）
+      if (top >= 0) order.push(`session:${rest[top]}`) // 最新未归组会话置顶（排到所有文件夹之前）
       const emit = (folder, ancestorHidden) => { // 递归展开一个文件夹及其子树
         order.push(`folder:${folder.id}`) // 文件夹头
         const selfHidden = ancestorHidden || collapsed.has(folder.id) // 自身或祖先折叠 → 隐藏子树
@@ -533,7 +545,7 @@ window.__ModuleLoader__.load({
       for (const folder of folders) { // 成环兜底：漏掉的文件夹也输出
         if (!order.includes(`folder:${folder.id}`)) emit(folder, false) // 补上
       }
-      for (const sessionId of rest) order.push(`session:${sessionId}`) // 未归组排最后
+      for (const sessionId of restTail) order.push(`session:${sessionId}`) // 其余未归组排最后
       return { order, hidden, hiddenFolders } // 返回
     }
 
@@ -747,6 +759,7 @@ window.__ModuleLoader__.load({
     const folderCollapsed = new Set() // 折叠的文件夹（仅本次会话）
     let folderDragTarget = null // 会话拖动时高亮的目标元素
     const FOLDER_SESSION_MIME = 'application/x-wsc-session' // 拖会话用的自定义 MIME
+    const sessionActivity = new Map() // 会话 id → updatedAt（快照刷新，供"最新会话提顶"判定）
 
     /** 帧调度器：观察器只 request，真正的 DOM 写入都在这里合并执行 */
     const hierarchyScheduler = createFrameScheduler(
@@ -1069,7 +1082,7 @@ window.__ModuleLoader__.load({
         el.remove() // 移除
         headers.delete(id) // 出表
       }
-      const { order, hidden, hiddenFolders } = folderLayout(folders, sessionIds, sessionFolderMap, folderCollapsed) // 计算顺序与隐藏
+      const { order, hidden, hiddenFolders } = folderLayout(folders, sessionIds, sessionFolderMap, folderCollapsed, sessionActivity) // 计算顺序与隐藏（最新未归组会话提顶）
       const counts = new Map(folders.map((folder) => [folder.id, 0])) // 计数初始化
       for (const sessionId of sessionIds) { // 统计各文件夹的会话数
         const folderId = sessionFolderMap[sessionId] // 归属
@@ -1779,6 +1792,11 @@ window.__ModuleLoader__.load({
         console.warn('[dsh-workspace-change] 层级模块初始化失败：', error) // 诊断日志
       }
       const onSnapshot = () => {
+        const list = ctx.sessions.list.getSnapshot() // 刷新会话活动时间表（提顶判定用，与解锁状态无关，始终保鲜）
+        sessionActivity.clear() // 清旧表
+        for (const [id, summary] of Object.entries(list?.byId ?? {})) { // 逐会话登记
+          if (summary !== undefined && Number.isFinite(summary.updatedAt)) sessionActivity.set(id, summary.updatedAt) // 只收有限时间戳，坏数据按缺失沉底
+        }
         if (!inputArmed) return; // 未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
         attempts = 0; // 解锁期快照有新变化，重置重试计数
         schedule(ctx); // 调度一次顺序校验

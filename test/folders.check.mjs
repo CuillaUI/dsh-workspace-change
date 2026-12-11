@@ -104,5 +104,14 @@ const midCollapsed = folderLayout(tree, ['s1', 's2', 's3'], { s1: 'a', s2: 'b', 
 check([...midCollapsed.hidden].sort(), ['s2', 's3'], '嵌套：折叠中间文件夹只隐藏其下会话')
 check([...midCollapsed.hiddenFolders], ['c'], '嵌套：折叠中间文件夹只隐藏其子文件夹头')
 
+// —— 最新未归组会话提顶（新会话置顶到所有文件夹之上）——
+const activity = new Map([['s1', 100], ['s4', 500]]) // s4 活动时间最新
+const topLayout = folderLayout(folders, sessions, assign, new Set(), activity)
+check(topLayout.order, ['session:s4', 'folder:f1', 'session:s3', 'folder:f2', 'session:s2', 'session:s1'], '最新未归组会话提到所有文件夹之前')
+check(folderLayout(folders, sessions, assign, new Set(), undefined).order, layout.order, '无活动数据保持旧布局（向后兼容）')
+check(folderLayout(folders, sessions, assign, new Set(), new Map()).order, layout.order, '空活动表保持旧布局')
+const inFolder = new Map([['s2', 999]]) // s2 在 f2 内且最新，但提顶只作用于未归组会话
+check(folderLayout(folders, sessions, assign, new Set(), inFolder).order, layout.order, '最新会话在文件夹内时不提顶（提顶只作用于未归组）')
+
 if (failed > 0) process.exit(1) // 有失败非零退出
 console.log('虚拟文件夹检查通过')
