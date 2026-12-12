@@ -161,3 +161,34 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **修复**：`folderLayout(folders, sessionIds, assign, collapsed, activity)` 新增活动时间表参数——未归组里 updatedAt 最大的会话提到所有文件夹之前（"最新会话置顶"），其余未归组仍排文件夹后；活动表 `sessionActivity`（模块级 Map）由 apply() 的快照回调持续刷新（放在 inputArmed 判断之前，与解锁状态无关）；无活动数据/空表保持旧布局（向后兼容）；最新会话在文件夹内时不触发提顶（提顶只作用于未归组）
 - **测试**：folders.check.mjs 补 4 项用例（提顶生效/无数据兼容/空表兼容/文件夹内最新不提顶），全套通过；hierarchy.dom.mjs 因本机无 jsdom 跳过（环境限制，非回归）；host.check.mjs 第 75 行失败为改动前既有问题（备份副本同样报错，normalizeStore 对坏 preset 记录的保留策略与测试期望不一致），未在本次扩大范围
 - **验收**：重启 DSH → 在有文件夹的工作区新建会话 → 新会话应出现在该工作区最上面（所有文件夹之上）；会话活动更新后置顶者跟随切换
+
+## 文件夹活跃度排序（2026-12-11，v1.1.25）
+
+- **用户反馈**：文件夹 1 下有子文件夹 2 和 3，在 3 里新建会话或继续对话后，3 不会升到 2 前面；同级文件夹顺序是死的（只按创建时间）
+- **根因**：`folderLayout` 只对顶层/子级做父子分类，同级顺序沿用 `renderFolders` 传入的 createdAt 升序，与"活跃度"无关；会话活动只影响会话行，不影响文件夹头
+- **修复**：`folderLayout` 内计算 `folderRank` = max(文件夹 createdAt, 其直接会话 updatedAt 最大值)，`roots` 与每个 `childrenOf` 桶都按 rank 降序重排；再沿 `parentId` 链向祖先传播 rank（深层有活动时整条父链抬升）；无活动数据时按创建时间倒序（与工作区 G1 语义一致）
+- **测试**：folders.check.mjs 补 6 项（文件夹内最新推动其文件夹升顶/不提未归组/无数据按创建倒序/子文件夹升到兄弟前/顶层活跃覆盖创建序/孙辈活动沿父链传播），全套通过
+- **验收**：重启 DSH → 在子文件夹 3 里继续对话 → 3 升到同级 2 之前；在 4（3 的子级）里有活动 → 3 也随之上移
+
+## 虚拟与实际文件夹同层混排（2026-12-11，v1.1.26）
+
+- **用户反馈**：项目区 1 级文件夹里的 2 级虚拟文件夹与实际文件夹位置没对齐，虚拟的始终比实际的高
+- **根因**：`renderWorkspaceFolders` 里 `group`（实际子文件夹容器，React 渲染的 `role="group"`）被固定 `sequence.push(group)` 排在所有虚拟文件夹头之前；`group` 是单一 DOM 节点，CSS `order` 无法拆开其内部子行
+- **修复**：同层内 `group` 块与虚拟文件夹头按活跃度统一排序后插入 `sequence`——`group` 活跃度 = 区内实际子工作区会话 `updatedAt` 最大值（无数据时排最后），虚拟文件夹头用 `folderRank`（v1.1.25 的活跃度）；`folderLayout` 返回 `folderRanks` 供混排用；会话行仍紧跟其文件夹后
+- **限制**：`group` 是整块 DOM，无法拆开其内部子行与虚拟文件夹交错；只能整块参与排序。若实际子文件夹有多个，它们内部的相对顺序由 React 原生决定（我们只控制 group 块与虚拟文件夹头的相对位置）
+- **验收**：重启 DSH → 在 2 级同时有虚拟文件夹与实际文件夹的工作区里，某实际文件夹有新会话活动时，它应升到虚拟文件夹之前（不再固定排后）；反之虚拟文件夹活跃度更高时排前
+
+## 虚拟文件夹缩进修复（2026-12-12，v1.1.27）
+
+- **用户反馈**：agent-skill 工作区里的虚拟文件夹 webmail-large-attachment 显示位置与父目录 agent-skill 一样（没缩进），和 agent-skill 下面的实际子目录位置不一样
+- **根因**：文件夹头的缩进变量 `--dsh-wsc-indent` 直接覆盖 section 继承的值，且顶层文件夹（depth=1）拿到 `0px`——与 workspace 头同级，没缩进
+- **修复**：文件夹头改用独立变量 `--dsh-wsc-folder-indent`（值 `depth*12`，顶层文件夹也缩进一层 = 12px），CSS 在 `wsc-folder-row` 的 padding 里叠加在 section 继承的 `--dsh-wsc-indent` 之上，不再覆盖；子工作区里的文件夹也能正确叠加 section 缩进
+- **附带**：package.json 因编码损坏重写（中文 description 乱码恢复）
+- **验收**：重启 DSH → agent-skill 工作区里的虚拟文件夹应缩进一层（与实际子工作区同级），不再与 workspace 头平齐
+
+## 真实子目录活跃度排序修复（2026-12-12，v1.1.28）
+
+- **用户反馈**：真实子目录的排序比虚拟子目录高，但没有关联子目录里的会话活跃度——真实子目录应该根据其内部会话的活跃度来排序
+- **根因**：`renderWorkspaceFolders` 里 `sessionActivity.get(id)` 用 **workspaceId** 去查 `sessionActivity`（key 是 **sessionId**）——永远 miss，`groupRank` 恒 0，真实子目录固定排最后
+- **修复**：新增模块级 `workspaceActivity` 表（workspaceId → 区内会话 max updatedAt），在 `onSnapshot` 回调里从 workspace 快照构建（遍历各工作区的 sessionIds，取 sessionActivity 最大值）；`renderWorkspaceFolders` 改用 `workspaceActivity.get(id)` 查真实子目录活跃度
+- **验收**：重启 DSH → 在有真实子目录和虚拟文件夹的工作区里，真实子目录内部有新会话活动时，它应升到虚拟文件夹之前（不再固定排最后）

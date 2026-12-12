@@ -487,12 +487,12 @@ window.__ModuleLoader__.load({
 
     /**
      * 计算一个工作区区块里文件夹与会话的显示顺序（支持文件夹嵌套）
-     * 布局：最新未归组会话置顶 → 根文件夹按创建顺序，每个文件夹后紧跟其子文件夹（递归）与该文件夹的会话，未归组会话排最后
-     * @param {{id: string, parentId?: string|null}[]} folders 该工作区的文件夹（已排序）
+     * 布局：最新未归组会话置顶 → 同级文件夹按活跃度（max(创建时间, 内会话最新活动)）倒序，每个文件夹后紧跟其子文件夹（递归）与该文件夹的会话，未归组会话排最后
+     * @param {{id: string, parentId?: string|null, createdAt?: string}[]} folders 该工作区的文件夹（已按创建时间排序）
      * @param {readonly string[]} sessionIds 会话 id（原生顺序）
      * @param {Record<string, string>} assign 会话 id → 文件夹 id
      * @param {Set<string>} collapsed 已折叠的文件夹
-     * @param {Map<string, number>|undefined} activity 会话 id → updatedAt（缺省不启用提顶）
+     * @param {Map<string, number>|undefined} activity 会话 id → updatedAt（缺省不启用提顶与活跃度排序）
      * @returns {{order: string[], hidden: Set<string>}} order 里以 `folder:`/`session:` 前缀区分
      */
     function folderLayout(folders, sessionIds, assign, collapsed, activity) {
@@ -527,6 +527,30 @@ window.__ModuleLoader__.load({
           else bucket.push(folder) // 追加
         } else roots.push(folder) // 顶层
       }
+      // 文件夹活跃度 = max(创建时间, 文件夹内所有会话的最新活动时间)；同级按活跃度倒序（稳定排序）
+      const folderRank = new Map() // 文件夹 id → 活跃度毫秒数
+      for (const folder of folders) { // 逐个计算直接归属的会话活跃度
+        let rank = Number.isFinite(Date.parse(folder.createdAt)) ? Date.parse(folder.createdAt) : 0 // 创建时间兜底 0
+        for (const sessionId of byFolder.get(folder.id) ?? []) { // 该文件夹下直接挂的会话
+          const at = activity?.get(sessionId) // 会话活动时间
+          if (at !== undefined && at > rank) rank = at // 有更新活动则抬升
+        }
+        folderRank.set(folder.id, rank) // 登记直接活跃度
+      }
+      const folderById = new Map(folders.map((folder) => [folder.id, folder])) // id → 文件夹（上溯用）
+      for (const folder of folders) { // 把子树的活跃度向祖先传播：更深层有新活动，整条父链都该抬升
+        const own = folderRank.get(folder.id) // 自身当前活跃度
+        let cursor = folder.parentId // 从父开始上走
+        const seen = new Set([folder.id]) // 防御脏数据成环
+        while (cursor !== null && cursor !== undefined && folderById.has(cursor) && !seen.has(cursor)) {
+          seen.add(cursor) // 记录已访问
+          if (own > (folderRank.get(cursor) ?? 0)) folderRank.set(cursor, own) // 祖先更旧则抬到同值
+          cursor = folderById.get(cursor).parentId // 继续上移
+        }
+      }
+      const byRankDesc = (left, right) => folderRank.get(right.id) - folderRank.get(left.id) // 活跃度降序（sort 现代引擎稳定，同分保持创建顺序）
+      roots.sort(byRankDesc) // 顶层文件夹按活跃度重排
+      for (const bucket of childrenOf.values()) bucket.sort(byRankDesc) // 每个父下的子文件夹按活跃度重排
       const order = [] // 显示序列
       const hidden = new Set() // 折叠隐藏的会话
       const hiddenFolders = new Set() // 折叠隐藏的文件夹头（祖先被折叠）
@@ -546,7 +570,7 @@ window.__ModuleLoader__.load({
         if (!order.includes(`folder:${folder.id}`)) emit(folder, false) // 补上
       }
       for (const sessionId of restTail) order.push(`session:${sessionId}`) // 其余未归组排最后
-      return { order, hidden, hiddenFolders } // 返回
+      return { order, hidden, hiddenFolders, folderRanks: folderRank } // 返回（folderRanks 供混排用）
     }
 
     /**
@@ -760,6 +784,7 @@ window.__ModuleLoader__.load({
     let folderDragTarget = null // 会话拖动时高亮的目标元素
     const FOLDER_SESSION_MIME = 'application/x-wsc-session' // 拖会话用的自定义 MIME
     const sessionActivity = new Map() // 会话 id → updatedAt（快照刷新，供"最新会话提顶"判定）
+    const workspaceActivity = new Map() // 工作区 id → 区内会话 max updatedAt（快照刷新，供真实子目录活跃度排序）
 
     /** 帧调度器：观察器只 request，真正的 DOM 写入都在这里合并执行 */
     const hierarchyScheduler = createFrameScheduler(
@@ -780,7 +805,7 @@ window.__ModuleLoader__.load({
       style.textContent = [
         '[data-row-key^="workspace:"],[data-row-key^="session:"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px)) !important;}', // 原生缩进 + 虚拟缩进
         // —— 文件夹头：完全复用原生 projectRow 的 token 与尺寸 ——
-        '.wsc-folder-row{display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap, 8px);height:32px;box-sizing:border-box;border-radius:var(--dsw-radius-md, 6px);border-inline:var(--dsh-sidebar-paint-inset, 0px) solid transparent;background-clip:padding-box;padding:0 8px;padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px));cursor:pointer;user-select:none;color:var(--dsw-alias-label-primary, inherit);flex:none;font-size:14px;}', // 与原生行同规格
+        '.wsc-folder-row{display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap, 8px);height:32px;box-sizing:border-box;border-radius:var(--dsw-radius-md, 6px);border-inline:var(--dsh-sidebar-paint-inset, 0px) solid transparent;background-clip:padding-box;padding:0 8px;padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px) + var(--dsh-wsc-folder-indent, 0px));cursor:pointer;user-select:none;color:var(--dsw-alias-label-primary, inherit);flex:none;font-size:14px;}', // 与原生行同规格（folder-indent 独立叠加，不覆盖 section 的 indent）
         '@media (hover: hover){.wsc-folder-row:hover{background-color:var(--dsw-alias-interactive-bg-hover);}}', // 悬停底色（原生同款）
         '.wsc-folder-slot{flex:none;width:16px;height:20px;display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary);}', // 与原生 slot 同规格
         '.wsc-folder-icon-slot{display:inline-flex;}', // 文件夹图标槽默认显示
@@ -1082,7 +1107,7 @@ window.__ModuleLoader__.load({
         el.remove() // 移除
         headers.delete(id) // 出表
       }
-      const { order, hidden, hiddenFolders } = folderLayout(folders, sessionIds, sessionFolderMap, folderCollapsed, sessionActivity) // 计算顺序与隐藏（最新未归组会话提顶）
+      const { order, hidden, hiddenFolders, folderRanks } = folderLayout(folders, sessionIds, sessionFolderMap, folderCollapsed, sessionActivity) // 计算顺序与隐藏（最新未归组会话提顶）+ 活跃度表
       const counts = new Map(folders.map((folder) => [folder.id, 0])) // 计数初始化
       for (const sessionId of sessionIds) { // 统计各文件夹的会话数
         const folderId = sessionFolderMap[sessionId] // 归属
@@ -1102,20 +1127,76 @@ window.__ModuleLoader__.load({
           depth += 1 // 层数递增
           cursor = folderById.get(cursor).parentId // 上移
         }
-        const indent = `${(depth - 1) * 12}px` // 每层缩进 12px（与原生工作区树一致）
-        if (header.style.getPropertyValue('--dsh-wsc-indent') !== indent) header.style.setProperty('--dsh-wsc-indent', indent) // 只在变化时写
+        const indent = `${depth * 12}px` // 每层缩进 12px（根文件夹也缩进一层，对齐工作区下的实际子级）
+        if (header.style.getPropertyValue('--dsh-wsc-folder-indent') !== indent) header.style.setProperty('--dsh-wsc-folder-indent', indent) // 只在变化时写（独立变量，不覆盖 section 的 indent）
         const want = workspaceCollapsed || hiddenFolders.has(folder.id) ? 'none' : '' // 工作区收起 或 祖先文件夹折叠 → 隐藏文件夹头
         if (header.style.display !== want) header.style.display = want // 只在变化时写
       }
       const workspaceItem = directItemOf(section, entry.row) ?? entry.row // 工作区头行的直接子项
       const sequence = [workspaceItem] // 工作区头行第一
       const group = children.find((el) => el.getAttribute('role') === 'group') // 原生子工作区容器
-      if (group !== undefined) sequence.push(group) // 紧随其后
-      for (const key of order) { // 文件夹块 + 会话
-        const element = key.startsWith('folder:')
-          ? headers.get(key.slice('folder:'.length))
-          : itemBySession.get(key.slice('session:'.length)) // 取元素
-        if (element !== undefined) sequence.push(element) // 收集
+
+      // 计算顶层虚拟文件夹集合（parentId 非法或父文件夹不在场即为顶层）
+      const known = new Set(folders.map((folder) => folder.id))
+      const topLevelFolderIds = new Set()
+      for (const folder of folders) {
+        const parent = folder.parentId
+        if (parent === null || parent === undefined || !known.has(parent) || parent === folder.id) {
+          topLevelFolderIds.add(folder.id) // 顶层文件夹：不随子文件夹拆开
+        }
+      }
+
+      // 按 folderLayout 返回的 order 组织成"块"：每个顶层文件夹及其所有后代（嵌套子文件夹+会话）为一个不可拆分的块
+      // 这样可保证二级虚拟目录紧跟其一级父目录，不会被活跃度重排拆散
+      const blocks = [] // 待排序的顶层块：虚拟目录块 + 散项会话块 + group 块
+      let currentBlock = null // 当前正在填充的顶层文件夹块
+      let isFirstItem = true // order 数组的第一个元素标志（用于最新未归组会话置顶）
+      for (const key of order) { // order 已按层级展开：folder:X → 其直接会话 → 子文件夹 → 其会话 …
+        if (key.startsWith('folder:')) {
+          const folderId = key.slice('folder:'.length) // 文件夹 id
+          if (topLevelFolderIds.has(folderId)) { // 遇到新的顶层文件夹：开启新块
+            currentBlock = { type: 'folder', id: folderId, items: [], rank: folderRanks.get(folderId) ?? 0 }
+            blocks.push(currentBlock)
+          }
+          if (currentBlock !== null) { // 将文件夹头加入当前块（子文件夹也归入其祖先的块，保持层级）
+            const element = headers.get(folderId)
+            if (element !== undefined) currentBlock.items.push({ type: 'folder', element })
+          }
+          isFirstItem = false
+        } else if (key.startsWith('session:')) {
+          const sessionId = key.slice('session:'.length) // 会话 id
+          const element = itemBySession.get(sessionId) // 会话直接子项
+          if (element !== undefined) {
+            if (currentBlock !== null) {
+              currentBlock.items.push({ type: 'session', element }) // 会话紧跟其所属文件夹
+            } else {
+              // 不属于任何文件夹的会话（最新未归组置顶，或其余未归组）：单独成块
+              const sessionRank = isFirstItem ? Infinity : (sessionActivity.get(sessionId) ?? -Infinity)
+              blocks.push({ type: 'loose', items: [{ type: 'session', element }], rank: sessionRank })
+            }
+          }
+          isFirstItem = false
+        }
+      }
+
+      // group 块（真实子工作区）作为一个整体块，与顶层虚拟目录按活跃度混排；group 内部子行不拆开
+      if (group !== undefined) {
+        let groupRank = 0 // 实际块活跃度（无数据时 0，排最后）
+        for (const row of group.querySelectorAll('[data-row-key^="workspace:"]')) { // 遍历 group 内实际子工作区行
+          const id = (row.getAttribute('data-row-key') ?? '').slice('workspace:'.length) // 子工作区 id
+          if (id === '') continue // 跳过非工作区行
+          const at = workspaceActivity.get(id) // 该子工作区的活跃度（区内会话 max updatedAt）
+          if (Number.isFinite(at) && at > groupRank) groupRank = at // 有更新活动则抬升
+        }
+        blocks.push({ type: 'group', element: group, rank: groupRank, items: [{ type: 'group', element: group }] })
+      }
+
+      // 所有块按活跃度降序排列；块内部保持 folderLayout 已计算好的层级顺序
+      blocks.sort((a, b) => b.rank - a.rank) // 活跃度降序（同分保持原序）
+      for (const block of blocks) { // 按块顺序展开到 sequence
+        for (const item of block.items) {
+          if (item.element !== undefined) sequence.push(item.element) // 插入 DOM 元素
+        }
       }
       const overflowRow = section.querySelector('[data-row-key^="overflow:"]') // "显示更多会话"按钮
       const overflowItem = overflowRow === null ? null : directItemOf(section, overflowRow) // 其直接子项
@@ -1796,6 +1877,17 @@ window.__ModuleLoader__.load({
         sessionActivity.clear() // 清旧表
         for (const [id, summary] of Object.entries(list?.byId ?? {})) { // 逐会话登记
           if (summary !== undefined && Number.isFinite(summary.updatedAt)) sessionActivity.set(id, summary.updatedAt) // 只收有限时间戳，坏数据按缺失沉底
+        }
+        // 构建工作区活跃度表：workspaceId → 区内会话 max updatedAt（供真实子目录排序）
+        workspaceActivity.clear() // 清旧表
+        const wsSnapshot = ctx.workspaces.list.getSnapshot() // 工作区快照（含各工作区挂载的 sessionIds）
+        for (const item of (wsSnapshot?.items ?? [])) { // 逐工作区
+          let max = 0 // 区内最大活动时间
+          for (const sid of (item.sessionIds ?? [])) { // 遍历该工作区挂载的会话
+            const at = sessionActivity.get(sid) // 会话活动时间
+            if (Number.isFinite(at) && at > max) max = at // 取最大值
+          }
+          workspaceActivity.set(item.workspaceId, max) // 登记
         }
         if (!inputArmed) return; // 未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
         attempts = 0; // 解锁期快照有新变化，重置重试计数

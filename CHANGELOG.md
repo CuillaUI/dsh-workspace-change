@@ -1,3 +1,4 @@
+2026-12-12 20:28(北京时间) 修复：虚拟目录与真实目录混排层级错乱——renderWorkspaceFolders 按 folderLayout 返回的 order 组织成"不可拆分块"：顶层虚拟目录及其所有后代（嵌套二级文件夹+会话）作为整体块，会话紧跟其所属文件夹，不再被活跃度重排拆散；group（真实子工作区容器）作为整体块与顶层虚拟目录按活跃度混排，group 内部子行不拆开；修复前会话统一沉到末尾、二级虚拟目录被从父目录拆开；版本 1.1.26 → 1.1.27
 ---
 display_name: DSH 工作区统一设置插件
 display_name_en: DSH Workspace Change
@@ -9,6 +10,10 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-12 21:00(北京时间) 修复：真实子目录排序未关联会话活跃度——renderWorkspaceFolders 里 sessionActivity.get(id) 用 workspaceId 查 sessionId 键的表（永远 miss，groupRank 恒 0，真实子目录固定排最后）；新增 workspaceActivity 表（workspaceId → 区内会话 max updatedAt），在快照回调里构建，renderWorkspaceFolders 改用 workspaceActivity.get(id)；版本 1.1.27 → 1.1.28
+2026-12-12 20:40(北京时间) 修复：虚拟文件夹缩进与 workspace 头同级——文件夹头改用独立变量 `--dsh-wsc-folder-indent`（值 `depth*12`，顶层文件夹也缩进一层），CSS 叠加在 section 继承的 `--dsh-wsc-indent` 之上，不再覆盖；package.json 重写（编码损坏恢复）；版本 1.1.26 → 1.1.27
+2026-12-11 16:15(北京时间) 修复：2级虚拟文件夹始终排在实际文件夹之上——renderWorkspaceFolders 新增同层混排：group（实际子文件夹容器）与虚拟文件夹头按活跃度统一排序（实际块活跃度 = 区内会话 updatedAt 最大值，无数据时排最后），不再固定实际块在前；folderLayout 返回 folderRanks 供混排用；版本 1.1.25 → 1.1.26
+2026-12-11 15:45(北京时间) 修复：虚拟文件夹不随内部会话活动上升——folderLayout 内新增文件夹活跃度计算 = max(创建时间, 直接会话最新活动)，同级文件夹按活跃度倒序；活跃度沿父链向祖先传播（孙文件夹有新对话时其上层同级也抬升）；无活动数据时按创建时间倒序（与工作区 G1 语义一致）；folders.check.mjs 补 6 项用例；版本 1.1.24 → 1.1.25
 2026-12-11 13:40(北京时间) 修复：工作区建有虚拟文件夹时新建会话不置顶——folderLayout 新增 activity 参数，未归组里活动时间最新的会话提到所有文件夹之前（新会话升到该工作区最上面）；sessionActivity 表由 sessions 快照持续刷新（与解锁状态无关）；无活动数据时保持旧布局向后兼容；folders.check.mjs 补 4 项用例（原布局兼容/空表/文件夹内最新不提顶）；版本 1.1.23 → 1.1.24，三处目录已同步
 2026-12-10 09:57(北京时间) 发布 v1.1.23：npm publish 成功（registry latest=1.1.23、tarball HTTP 200、integrity sha512-mrJvJ5Y…）；GitHub main 推送至 399ab65（从 dddca90 前进 2 个提交）；市场自动收录等待上游扫描
 2026-12-10 09:52(北京时间) 发布前核查：三处目录同步到 1.1.23 —— agent-skill 源 / profile desktop 安装副本（补同步 VERSION）/ G:\SYSTEM\skill\dsh-workspace-change 备份（上一轮漏同步，已整目录覆盖）；源与 G 盘全量哈希一致、profile 运行时 9 个文件哈希一致

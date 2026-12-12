@@ -110,8 +110,39 @@ const topLayout = folderLayout(folders, sessions, assign, new Set(), activity)
 check(topLayout.order, ['session:s4', 'folder:f1', 'session:s3', 'folder:f2', 'session:s2', 'session:s1'], '最新未归组会话提到所有文件夹之前')
 check(folderLayout(folders, sessions, assign, new Set(), undefined).order, layout.order, '无活动数据保持旧布局（向后兼容）')
 check(folderLayout(folders, sessions, assign, new Set(), new Map()).order, layout.order, '空活动表保持旧布局')
-const inFolder = new Map([['s2', 999]]) // s2 在 f2 内且最新，但提顶只作用于未归组会话
-check(folderLayout(folders, sessions, assign, new Set(), inFolder).order, layout.order, '最新会话在文件夹内时不提顶（提顶只作用于未归组）')
+const inFolder = new Map([['s2', 999]]) // s2 在 f2 内且最新
+const inFolderLayout = folderLayout(folders, sessions, assign, new Set(), inFolder)
+check(inFolderLayout.order[0], 'folder:f2', '文件夹内最新会话推动其文件夹升到同级最前')
+check(inFolderLayout.order.indexOf('session:s2'), 1, '文件夹内最新会话不触发未归组提顶（仍紧跟其文件夹）')
+
+// —— 文件夹活跃度排序（同级按 max(创建时间, 内会话最新活动) 倒序）——
+const nestedFolders = [ // 父 a 下有子 b、c
+  { id: 'a', parentId: null, createdAt: '2026-12-01T00:00:00.000Z' },
+  { id: 'b', parentId: 'a', createdAt: '2026-12-02T00:00:00.000Z' },
+  { id: 'c', parentId: 'a', createdAt: '2026-12-03T00:00:00.000Z' },
+]
+const nestedAssign = { s1: 'a', s2: 'b', s3: 'c' } // 各文件夹一个会话
+const noActivity = folderLayout(nestedFolders, ['s1', 's2', 's3'], nestedAssign, new Set(), undefined)
+check(noActivity.order, ['folder:a', 'session:s1', 'folder:c', 'session:s3', 'folder:b', 'session:s2'], '无活动数据：文件夹按创建时间倒序（最新创建在前，与工作区 G1 语义一致）')
+const active = new Map([['s3', 9999999999999]]) // c 里的会话最新活动
+const activeLayout = folderLayout(nestedFolders, ['s1', 's2', 's3'], nestedAssign, new Set(), active)
+check(activeLayout.order, ['folder:a', 'session:s1', 'folder:c', 'session:s3', 'folder:b', 'session:s2'], '子文件夹 c 有最新活动 → 升到兄弟 b 之前')
+const topLevel = [ // 两个顶层文件夹：y 里有最新会话
+  { id: 'x', parentId: null, createdAt: '2026-12-01T00:00:00.000Z' },
+  { id: 'y', parentId: null, createdAt: '2026-12-02T00:00:00.000Z' },
+]
+const topAssign = { s1: 'x', s2: 'y' }
+check(folderLayout(topLevel, ['s1', 's2'], topAssign, new Set(), new Map([['s2', 42]])).order, ['folder:y', 'session:s2', 'folder:x', 'session:s1'], '顶层文件夹：y 有最新会话 → 升到 x 之前')
+check(folderLayout(topLevel, ['s1', 's2'], topAssign, new Set(), new Map([['s1', Date.parse('2026-12-05T00:00:00.000Z')], ['s2', 50]])).order, ['folder:x', 'session:s1', 'folder:y', 'session:s2'], '顶层文件夹：x 会话活动晚于 y 创建 → x 升到 y 之前（活动覆盖创建序）')
+// 孙文件夹里的会话活动要沿父链抬升祖先（否则深层有活动、上层不动）
+const deep = [ // 根 r → 子 m → 孙 n；另有同级子 p
+  { id: 'r', parentId: null, createdAt: '2026-12-01T00:00:00.000Z' },
+  { id: 'm', parentId: 'r', createdAt: '2026-12-02T00:00:00.000Z' },
+  { id: 'n', parentId: 'm', createdAt: '2026-12-03T00:00:00.000Z' },
+  { id: 'p', parentId: 'r', createdAt: '2026-12-04T00:00:00.000Z' },
+]
+const deepAssign = { s1: 'n', s2: 'p' } // s1 在孙文件夹 n，s2 在兄弟 p
+check(folderLayout(deep, ['s1', 's2'], deepAssign, new Set(), new Map([['s1', Date.parse('2026-12-09T00:00:00.000Z')]])).order, ['folder:r', 'folder:m', 'folder:n', 'session:s1', 'folder:p', 'session:s2'], '孙文件夹有新活动 → 其父 m 升到 p 之前（活跃度沿父链传播）')
 
 if (failed > 0) process.exit(1) // 有失败非零退出
 console.log('虚拟文件夹检查通过')
