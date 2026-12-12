@@ -640,8 +640,9 @@ window.__ModuleLoader__.load({
      * 仅当标题 scrollWidth > clientWidth（超宽）才真正滚动，短标题无动作
      * @returns {void}
      */
-    function bindRecentMarquees() {
+    function bindRecentMarquees(ctx) {
       if (recentContainer === null) return; // 未注入不绑定
+      if (ctx === null || ctx.contextMenus === undefined) return; // 上下文未就绪或 contextMenus 未注入
       const rows = recentContainer.querySelectorAll('[data-action="open"]') // 所有会话行
       for (const row of rows) { // 逐行绑定
         const title = row.querySelector('[data-recent-title]') // 标题元素
@@ -678,6 +679,16 @@ window.__ModuleLoader__.load({
           if (raf !== 0) { cancelAnimationFrame(raf); raf = 0 } // 停帧
           offset = 0 // 复位偏移
           place() // 标题回到起点
+        })
+        row.addEventListener('contextmenu', (event) => { // 最近对话行右键：用宿主原生会话菜单（选项与正常会话完全一致，跟随当前右键会话）
+          event.preventDefault() // 不弹浏览器默认菜单
+          const sessionId = row.getAttribute('data-id') // 最近对话行上的会话 id
+          const summary = (ctx.sessions.list.getSnapshot()?.byId ?? {})[sessionId] // 取会话摘要（含 displayTitle）
+          const displayTitle = summary !== undefined ? (summary.title?.trim() || sessionId) : sessionId
+          const target = { kind: 'session', value: { sessionId, displayTitle } } // 宿主 session 目标形状
+          const rect = row.getBoundingClientRect() // 行在视口中的位置
+          const point = { x: event.clientX, y: event.clientY } // 鼠标右键位置作为菜单锚点
+          ctx.contextMenus.open(target, point) // 编程式打开宿主原生会话右键菜单
         })
       }
     }
@@ -723,7 +734,7 @@ window.__ModuleLoader__.load({
         }).join('') // 拼接行
       }
       recentContainer.innerHTML = html // 一次性写入
-      bindRecentMarquees() // 重新绑定 hover 跑马灯（innerHTML 重写后旧监听失效）
+      bindRecentMarquees(ctx) // 重新绑定 hover 跑马灯（innerHTML 重写后旧监听失效）
     }
 
     /**
