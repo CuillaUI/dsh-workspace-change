@@ -9,6 +9,8 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-13 12:40(北京时间) DSH 升级 0.3.0-rc.1 后插件被 preflight 禁用（engines 上限 <0.3.0-0 拦截，semver 实测不满足）——GUI 状态栏显示"当前此插件没有启用"。逐项核对插件依赖的全部宿主契约（insertBefore/insertSessionBefore/getSnapshot/subscribe/contextMenus.open 三参可选/settings.section/contextMenu.icon/shell.overlay/agentPresets/permissionPresets/sessionController/agentDefaultModel/workspaceRegistry/sessionProjections/uiWorkspace/agent-created/model-selection/api-session-activity）在 0.3.0 源码全部存在且签名未变，判定为声明过时而非代码不兼容：engines 上限放宽为 <0.4.0-0，版本 1.1.32 → 1.1.33；README(.en) 安装段版本约束同步；重启 DSH 后生效
+
 2026-12-13 11:49(北京时间) 发布 v1.1.32：发布前检查说明文档——修正 CHANGELOG frontmatter 错位（原本被顶到第 8 行且重复一段，归位到顶部并删重复段）；README(.en)/RELEASE/package.json/VERSION/投稿 yml 逐项核对与代码一致；node --check + 4 项离线测试 + npm pack 全绿；发布前三处目录（agent-skill 源 / profile desktop 安装副本 / G:\SYSTEM\skill 备份）全部同步至 1.1.32、17 个根文件哈希一致；npm publish 成功（registry latest=1.1.32、tarball HTTP 200、integrity sha512-Unjizj7…）；GitHub main 推送至 aae8224；dsh-plugin topic 已打、awesome fork 投稿文件已刷新（上游 PR #21910 早已 MERGED）。用户反馈发布脚本 push 后误报重试失败，实际已推送成功，已用 gh api 核实 HEAD 一致
 
 2026-12-13 11:25(北京时间) 活跃度上卷改为按磁盘路径自动推导父子（不再依赖手动拖放的 hierarchy 映射）：新增 pathHierarchy(items)，按工作区 path 找直接父目录且该父已注册，建立"子 id→父 id"；targetOrder 的两个调用点（tick 纠序 / inOrderResolved 收敛判定）改传 pathHierarchy(items)。解决"子目录(dsh-workspace-change)活跃但父目录(agent-skill)不上升"——此前插件只认手动 hierarchy，磁盘嵌套不认；现按路径自动认。真实数据验证：agent-skill 从原生 index 9 升到 1。sort 测试新增 7 项（路径父子/隔级不连/顶层无父/父随子升顶/兄弟对照）全套通过；版本 1.1.31 → 1.1.32

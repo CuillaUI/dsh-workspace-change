@@ -58,7 +58,7 @@ Community plugin, not an official DeepSeek AI product.
 
 ## Installation
 
-Requires DSH `>=0.2.2-rc.5 <0.3.0-0` (Web UI + plugin support).
+Requires DSH `>=0.2.2-rc.5 <0.4.0-0` (Web UI + plugin support).
 
 ```sh
 dsh plugin --profile web add dsh-workspace-change
