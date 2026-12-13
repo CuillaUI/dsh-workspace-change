@@ -230,3 +230,17 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **已知行为**：父与子活跃度打平时按原生 index 稳定排序，不保证父一定压过子（本场景 dws 活跃时 dws=0、agent=1）。若需父严格在最上，后续可在排序键给祖先加极小加成
 - **测试**：sort.check.mjs 新增 7 项（路径父子识别/隔级不连/顶层无父/父随子升顶/父超其它顶层/无层级对照）
 - **版本**：1.1.31 → 1.1.32
+
+## 修复"老会话重新对话后不升顶"（2026-12-13，v1.1.34）
+
+- **现象**：用户在老会话里重新对话（会话重新活跃），该会话没升到当前工作区最上面；连带父工作区/文件夹也没上升。注：虚拟文件夹功能已在 v1.1.29 删除，用户口中的"文件夹"按磁盘子目录→父工作区理解
+- **根因**：`onSnapshot`（订阅会话/工作区快照刷新）开头有 `if (!inputArmed) return` 闸门，`inputArmed` 仅在 keydown 时解锁 30 秒（`ARM_WINDOW_MS`）。完整时序：打字解锁 30 秒 → 发消息等回复（常超 30 秒）→ 窗口到，重新锁定 → 回复完成、`handleSessionActivity` 刷新会话 updatedAt 并通知 → `onSnapshot` 被 `!inputArmed` 直接丢弃 → G1/G2 不重排。启动时虽排过一次，但用的是旧活动时间
+- **证据**：DSH session-controller 源码确认 `updatedAt = max(summary.updatedAt, metadata.lastPromptAt)`，`handleSessionActivity` 经 `recordMutation('activity')` + Notifier(microtask/frame) 通知订阅者；真实数据里最活跃会话（3b6fe5ab，目录 mtime 11:45）排在较旧会话（b59f0ae0，10:46）之后
+- **实现**：
+  - client.js 新增 `maxSessionActivity(snapshot)`（取 byId 里最大 updatedAt，忽略非法值）与 `isNewActivity(activity, lastSeen)`（数值且严格变大才 true）
+  - `onSnapshot` 改为：会话活动较基线前进 → 即使宽限期已过也 `inputArmed=true` + 重置计时器 + `schedule(ctx)` 重排；活动未变且未解锁才静默跳过（保载入/浏览期稳定）
+  - `apply()` 启动时用当前会话快照初始化 `lastSeenActivity`，避免历史活动被误判为新活跃
+  - `__algo` 导出 maxSessionActivity / isNewActivity
+- **测试**：sort.check.mjs 新增 8 项（活动探测：最大值/空/非法/缺失 4 项；解锁判定：前进/相等/回退/非法 4 项）
+- **需重启 DSH 验证**：会话顺序写入走 `workspaces.insertSessionBefore` 改原生注册表，修复后须重启观察会话是否真的按活动时间重排
+- **版本**：1.1.33 → 1.1.34

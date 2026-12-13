@@ -9,6 +9,8 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-13 13:40(北京时间) 修复"老会话重新对话后不升顶"：根因是 onSnapshot 的 inputArmed 30 秒闸门——消息生成完成后会话 updatedAt 才刷新，此时打字解锁窗口已过，会话快照通知被 !inputArmed 丢弃，G1/G2 不重排（连带父工作区/文件夹也不动）。新增 maxSessionActivity/isNewActivity：会话最大活动时间较基线前进时即使宽限期已过也重新解锁并调度重排，载入/浏览期（活动未变）仍保稳定；apply 启动时初始化活动基线避免误触发。sort.check.mjs 新增 8 项（活动探测 4 + 解锁判定 4）全套通过；版本 1.1.33 → 1.1.34
+
 2026-12-13 12:40(北京时间) DSH 升级 0.3.0-rc.1 后插件被 preflight 禁用（engines 上限 <0.3.0-0 拦截，semver 实测不满足）——GUI 状态栏显示"当前此插件没有启用"。逐项核对插件依赖的全部宿主契约（insertBefore/insertSessionBefore/getSnapshot/subscribe/contextMenus.open 三参可选/settings.section/contextMenu.icon/shell.overlay/agentPresets/permissionPresets/sessionController/agentDefaultModel/workspaceRegistry/sessionProjections/uiWorkspace/agent-created/model-selection/api-session-activity）在 0.3.0 源码全部存在且签名未变，判定为声明过时而非代码不兼容：engines 上限放宽为 <0.4.0-0，版本 1.1.32 → 1.1.33；README(.en) 安装段版本约束同步；重启 DSH 后生效
 
 2026-12-13 11:49(北京时间) 发布 v1.1.32：发布前检查说明文档——修正 CHANGELOG frontmatter 错位（原本被顶到第 8 行且重复一段，归位到顶部并删重复段）；README(.en)/RELEASE/package.json/VERSION/投稿 yml 逐项核对与代码一致；node --check + 4 项离线测试 + npm pack 全绿；发布前三处目录（agent-skill 源 / profile desktop 安装副本 / G:\SYSTEM\skill 备份）全部同步至 1.1.32、17 个根文件哈希一致；npm publish 成功（registry latest=1.1.32、tarball HTTP 200、integrity sha512-Unjizj7…）；GitHub main 推送至 aae8224；dsh-plugin topic 已打、awesome fork 投稿文件已刷新（上游 PR #21910 早已 MERGED）。用户反馈发布脚本 push 后误报重试失败，实际已推送成功，已用 gh api 核实 HEAD 一致

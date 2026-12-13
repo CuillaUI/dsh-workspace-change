@@ -165,6 +165,32 @@ window.__ModuleLoader__.load({
     let inputArmed = false; // 解锁标志：用户已开始输入，允许活动驱动重排
     let armTimer = 0; // 解锁宽限定时器句柄（无输入到期后重新锁定）
     let keydownListener = null; // document 级键盘监听器句柄（卸载时移除）
+    let lastSeenActivity = 0; // 上次见到的会话最大活动时间：用于在消息完成后仍触发重排
+    
+    /**
+     * 判断会话活动是否较基线前进（决定是否解锁重排）
+     * @param {number} activity 当前会话最大活动时间
+     * @param {number} lastSeen 上次见到的最大活动时间
+     * @returns {boolean} 前进才返回 true
+     */
+    function isNewActivity(activity, lastSeen) {
+      return typeof activity === 'number' && Number.isFinite(activity) && activity > lastSeen // 仅数值且严格变大
+    }
+
+    /**
+     * 计算会话快照里的最大活动时间（epoch 毫秒）；空快照返回 0
+     * @param {unknown} snapshot 会话列表快照
+     * @returns {number} 最大 updatedAt
+     */
+    function maxSessionActivity(snapshot) {
+      const byId = snapshot?.byId ?? {} // 会话摘要表
+      let max = 0 // 从 0 起
+      for (const summary of Object.values(byId)) { // 遍历所有会话摘要
+        const at = summary?.updatedAt // 该会话最后活动时间
+        if (typeof at === 'number' && Number.isFinite(at) && at > max) max = at // 取最大
+      }
+      return max // 返回最大活动时间
+    }
 
     /**
      * 校验并纠正一次工作区顺序（防抖后的唯一执行入口）
@@ -1277,7 +1303,19 @@ window.__ModuleLoader__.load({
         console.warn('[dsh-workspace-change] 层级模块初始化失败：', error) // 诊断日志
       }
       const onSnapshot = () => {
-        if (!inputArmed) return; // 未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
+        // 会话活动时间变新（消息生成完成等）说明确有会话重新活跃：即便输入宽限期已过，也解锁一次重排
+        // 这样"老会话重新对话"后 updatedAt 刷新能被 G1/G2 结算，而不是被 inputArmed 闸门吞掉
+        const activity = maxSessionActivity(ctx.sessions.list.getSnapshot())
+        if (isNewActivity(activity, lastSeenActivity)) { // 活动时间前进：重新解锁并调度
+          lastSeenActivity = activity // 记录新值，避免同一活动重复触发
+          inputArmed = true // 解锁
+          clearTimeout(armTimer) // 取消上一轮到期定时器
+          armTimer = setTimeout(() => { inputArmed = false; }, ARM_WINDOW_MS) // 重新计时
+          attempts = 0 // 重置重试计数
+          schedule(ctx) // 调度一次顺序校验
+          return // 已调度，本轮结束
+        }
+        if (!inputArmed) return; // 无新活动且未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
         attempts = 0; // 解锁期快照有新变化，重置重试计数
         schedule(ctx); // 调度一次顺序校验
       };
@@ -1285,7 +1323,8 @@ window.__ModuleLoader__.load({
       const offSessions = ctx.sessions.list.subscribe(onSnapshot); // 订阅会话快照（活动时间刷新驱动排名）
       keydownListener = (event) => { onUserInput(ctx); }; // document 级键盘监听：任何输入即解锁（event 参数未用，签名由 addEventListener 决定）
       document.addEventListener('keydown', keydownListener); // 挂载输入监听
-      schedule(ctx); // 启动时先校验一次，把历史遗留的非活跃序排列补齐（此后仅解锁后才重排）
+      lastSeenActivity = maxSessionActivity(ctx.sessions.list.getSnapshot()) // 初始化活动基线：启动时已有的活动不算"新活跃"，避免误触发
+      schedule(ctx); // 启动时先校验一次，把历史遗留的非活跃序排列补齐（此后仅新活动/输入才重排）
       // —— P4 设置中心：注册设置页（settings.section 列表槽位）——
       ctx.slots.inject('settings.section', () => { // 惰性注入：槽位被消费时才注册
         let unregister // 注册句柄
@@ -1345,6 +1384,6 @@ window.__ModuleLoader__.load({
       // 菜单贡献与 overlay 条目的注销由各自的 ctx.effect / slots.inject 生命周期托管
     }
 
-    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler } }; // 交还模块契约；__algo 仅供离线算法检查
+    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler } }; // 交还模块契约；__algo 仅供离线算法检查
   },
 });
