@@ -2,23 +2,38 @@
  * 虚拟父子层级 DOM 冒烟（可选：需要本机装有 jsdom，缺省自动跳过）
  * 用 jsdom 拼出 DSH 原生工作区树结构，验证缩进/折叠/顺序/解除，以及"渲染不自激"
  * 运行：node test/hierarchy.dom.mjs
- * 说明：jsdom 不在本包依赖里，可用 npm i -g jsdom 或在本仓库外临时安装后设置 NODE_PATH
+ * 说明：jsdom 不在本包依赖里，可 npm i -g jsdom，或临时安装后用 WSC_JSDOM 指向 jsdom 包目录（也兼容指向其所在的 node_modules 目录）
  */
 import { readFileSync, writeFileSync } from 'node:fs' // 读写文件
 import { tmpdir } from 'node:os' // 临时目录
 import { join } from 'node:path' // 路径拼接
 import { pathToFileURL } from 'node:url' // ESM 导入用 URL
 
-let JSDOM // 延迟加载：缺 jsdom 时整份测试跳过
+let JSDOM // 延迟加载：缺省无 jsdom 时整份测试跳过；显式指定 WSC_JSDOM 却加载失败则报错退出，避免假绿
 try {
-  if (process.env.WSC_JSDOM === undefined) ({ JSDOM } = await import('jsdom')) // 常规：仓库内装有 jsdom
-  else { // 仓库外临时安装：从指定 jsdom 目录用 CJS 方式加载
+  const explicit = process.env.WSC_JSDOM // 用户显式指定的 jsdom 路径（可指包目录或 node_modules 父目录）
+  if (explicit === undefined) ({ JSDOM } = await import('jsdom')) // 常规：仓库内装有 jsdom
+  else { // 仓库外临时安装：兼容两种路径层级，逐一尝试
     const { createRequire } = await import('node:module')
-    JSDOM = createRequire(join(process.env.WSC_JSDOM, 'package.json'))('.').JSDOM
+    const base = join(explicit, 'package.json') // 假设直接指向 jsdom 包目录
+    const fromParent = join(explicit, 'jsdom', 'package.json') // 假设指向 node_modules 父目录
+    const candidates = [base, fromParent] // 按可能性排序
+    let lastError
+    for (const candidate of candidates) { // 逐个尝试，取第一个可用的
+      try {
+        JSDOM = createRequire(candidate)('jsdom').JSDOM // 按包名解析，避免 require('.') 解析到错误的包
+        if (JSDOM !== undefined) break // 加载成功
+      } catch (error) { lastError = error } // 记下失败，试下一个
+    }
+    if (JSDOM === undefined) throw lastError ?? new Error('WSC_JSDOM 未指向可用的 jsdom') // 两种路径都失败
   }
 } catch (error) {
-  console.log(`跳过：未安装 jsdom（npm i --no-save jsdom，或用 WSC_JSDOM 指向 jsdom 目录）：${error instanceof Error ? error.message : String(error)}`)
-  process.exit(0)
+  if (process.env.WSC_JSDOM === undefined) { // 未显式指定：确实缺依赖，跳过合理
+    console.log(`跳过：未安装 jsdom（npm i --no-save jsdom，或用 WSC_JSDOM 指向 jsdom 目录）：${error instanceof Error ? error.message : String(error)}`)
+    process.exit(0)
+  }
+  console.error(`WSC_JSDOM 已指定但 jsdom 加载失败：${error instanceof Error ? error.message : String(error)}`) // 显式路径失败必须报错
+  process.exit(1) // 非零退出，杜绝静默假绿
 }
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8') // 读真实客户端源码
@@ -30,7 +45,7 @@ const hooked = source // 注入测试钩子（只加计数与少量导出，逻�
   )
   .replace(
     'return { apply, inject, __algo: {',
-    'return { apply, inject, __test: { mount: mountHierarchy, applyNow: applyHierarchyNow, setMap: (value) => { hierarchyMap = value }, setFolders: (folders, assign) => { folderMap = folders; sessionFolderMap = assign }, setExpanded: (id, open) => { const row = document.querySelector(`[data-row-key="workspace:${id}"]`); if (row !== null) row.setAttribute("aria-expanded", open ? "true" : "false") }, collapse: (id) => { folderCollapsed.add(id) }, expand: (id) => { folderCollapsed.delete(id) }, applyCount: () => hierarchyApplyCount }, __algo: {',
+    'return { apply, inject, __test: { mount: mountHierarchy, applyNow: applyHierarchyNow, setMap: (value) => { hierarchyMap = value }, setExpanded: (id, open) => { const row = document.querySelector(`[data-row-key="workspace:${id}"]`); if (row !== null) row.setAttribute("aria-expanded", open ? "true" : "false") }, applyCount: () => hierarchyApplyCount }, __algo: {',
   )
 if (!hooked.includes('hierarchyApplyCount += 1')) throw new Error('测试钩子未注入：client.js 结构变了，请同步更新本测试')
 const copyPath = join(tmpdir(), `wsc-client-dom-${process.pid}.mjs`) // 临时副本
@@ -139,68 +154,6 @@ check(drain(), 1, '结构变动后执行一轮')
 check(algo.applyCount() - before, 1, '结构变动只触发一轮渲染')
 check(rafQueue.length, 0, '这一轮渲染没有再次排队（不会死循环）')
 check(sectionOf('ws2').style.getPropertyValue('--dsh-wsc-indent'), '12px', '结构变动后缩进仍正确')
-
-// —— 虚拟文件夹：文件夹头、顺序、折叠、删除 ——
-algo.setMap({}) // 先关掉层级，避免干扰顺序断言
-algo.setFolders({ f1: { id: 'f1', workspaceId: 'ws1', name: '归档', createdAt: '2026-10-01T00:00:00.000Z', parentId: null } }, { s3: 'f1' }) // 建一个文件夹，s3 放进去
-algo.applyNow()
-const section1 = sectionOf('ws1') // ws1 区块
-const header1 = section1.querySelector('[data-wsc-folder-header="f1"]') // 文件夹头行
-check(header1 !== null, true, '工作区下出现文件夹头行')
-check(header1.querySelector('[data-wsc-folder-name]').textContent, '归档', '文件夹名渲染正确')
-check(header1.className, 'wsc-folder-row', '文件夹头使用原生对齐的样式类')
-check(header1.querySelector('.wsc-folder-glyph') !== null, true, '文件夹图标渲染（原生文件夹形状）')
-check(header1.querySelector('[data-wsc-folder-chevron]').classList.contains('wsc-folder-open'), true, '默认展开态三角朝下')
-check(header1.querySelector('[data-wsc-folder-count]').textContent, '1', '文件夹显示会话数')
-check(section1.style.display, 'flex', '有文件夹时区块改为 flex（order 才生效）')
-check(header1.style.order, '1', '文件夹排在区块头行之后')
-check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.order, '2', '归组会话紧跟其文件夹（order 写在包裹 span 上）')
-check(document.querySelector('[data-row-key="session:s1"]').parentElement.style.order, '3', '未归组会话排在文件夹之后')
-check(document.querySelector('[data-row-key="overflow:ws1"]').style.order, '4', '“显示更多会话”按钮排最后')
-
-algo.collapse('f1') // 折叠文件夹
-algo.applyNow()
-check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, 'none', '折叠文件夹隐藏其会话（display 写在包裹 span 上）')
-check(header1.querySelector('[data-wsc-folder-chevron]').classList.contains('wsc-folder-open'), false, '折叠后三角去掉展开类（朝右）')
-algo.expand('f1') // 展开
-algo.applyNow()
-check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, '', '展开后会话恢复显示')
-
-// 原生工作区收起/展开 → 文件夹头跟随（用户报告：点收起 agent-skill 时新建文件夹没收起）
-algo.setExpanded('ws1', false)
-algo.applyNow()
-check(header1.style.display, 'none', '原生收起工作区 → 文件夹头隐藏')
-algo.setExpanded('ws1', true)
-algo.applyNow()
-check(header1.style.display, '', '原生展开工作区 → 文件夹头恢复')
-
-algo.setFolders({}, {}) // 删除全部文件夹
-algo.applyNow()
-check(section1.querySelectorAll('[data-wsc-folder-header]').length, 0, '删除后移除文件夹头行')
-check(section1.style.display, '', '无文件夹时区块恢复原生布局')
-check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, '', '删除后会话 display 还原')
-
-// —— 嵌套文件夹：子文件夹跟随父级、缩进、折叠隐藏 ——
-algo.setFolders({
-  f1: { id: 'f1', workspaceId: 'ws1', name: '父', createdAt: '2026-10-01T00:00:00.000Z', parentId: null },
-  f2: { id: 'f2', workspaceId: 'ws1', name: '子', createdAt: '2026-10-02T00:00:00.000Z', parentId: 'f1' },
-}, { s1: 'f1', s3: 'f2' })
-algo.applyNow()
-const parentHeader = section1.querySelector('[data-wsc-folder-header="f1"]')
-const childHeader = section1.querySelector('[data-wsc-folder-header="f2"]')
-check(childHeader !== null, true, '子文件夹头渲染出来')
-check(parentHeader.style.order, '1', '父文件夹排在前面')
-check(Number(childHeader.style.order) === Number(parentHeader.style.order) + 2, true, '子文件夹紧跟父文件夹（间隔父的会话 s1）')
-check(childHeader.style.getPropertyValue('--dsh-wsc-indent'), '12px', '子文件夹缩进 12px')
-check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.order, String(Number(childHeader.style.order) + 1), '子文件夹的会话紧跟其后')
-
-algo.collapse('f1') // 折叠父文件夹
-algo.applyNow()
-check(childHeader.style.display, 'none', '折叠父文件夹后子文件夹头隐藏')
-check(document.querySelector('[data-row-key="session:s3"]').parentElement.style.display, 'none', '折叠父文件夹后子文件夹会话隐藏')
-algo.expand('f1')
-algo.applyNow()
-check(childHeader.style.display, '', '展开父文件夹后子文件夹头恢复')
 
 if (failed > 0) process.exit(1) // 有失败非零退出
 console.log('DOM 冒烟全部通过')

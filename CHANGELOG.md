@@ -1,5 +1,3 @@
-2026-12-12 21:21(北京时间) 修复：最近对话区 5 条会话行右键无菜单——recentContainer 内是手写<button data-action="open">DOM，非宿主原生[data-row-key^="session:"]行，右键菜单系统不覆盖；新增contextmenu监听把事件派发到同 id 的原生会话行（bubbles + button=2），宿主原生右键菜单随之弹出，与正常对话同等选项；版本 1.1.27 → 1.1.28
-2026-12-12 20:28(北京时间) 修复：虚拟目录与真实目录混排层级错乱——renderWorkspaceFolders 按 folderLayout 返回的 order 组织成"不可拆分块"：顶层虚拟目录及其所有后代（嵌套二级文件夹+会话）作为整体块，会话紧跟其所属文件夹，不再被活跃度重排拆散；group（真实子工作区容器）作为整体块与顶层虚拟目录按活跃度混排，group 内部子行不拆开；修复前会话统一沉到末尾、二级虚拟目录被从父目录拆开；版本 1.1.26 → 1.1.27
 ---
 display_name: DSH 工作区统一设置插件
 display_name_en: DSH Workspace Change
@@ -11,6 +9,12 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-13 11:25(北京时间) 活跃度上卷改为按磁盘路径自动推导父子（不再依赖手动拖放的 hierarchy 映射）：新增 pathHierarchy(items)，按工作区 path 找直接父目录且该父已注册，建立"子 id→父 id"；targetOrder 的两个调用点（tick 纠序 / inOrderResolved 收敛判定）改传 pathHierarchy(items)。解决"子目录(dsh-workspace-change)活跃但父目录(agent-skill)不上升"——此前插件只认手动 hierarchy，磁盘嵌套不认；现按路径自动认。真实数据验证：agent-skill 从原生 index 9 升到 1。sort 测试新增 7 项（路径父子/隔级不连/顶层无父/父随子升顶/兄弟对照）全套通过；版本 1.1.31 → 1.1.32
+2026-12-13 10:57(北京时间) 工作区活跃度排序支持虚拟层级上卷：新增 rollupActivity，让父目录活跃度 = max(自身, 所有后代工作区的活跃度)，改变 targetOrder 并传入 hierarchyMap——子目录里聊得热闹时父目录随之升顶（此前父目录只算自己直属会话，永远不动）；tick 与 inOrderResolved 两个调用点同步传层级，保证纠序与收敛判定同规则；__algo 导出 rollupActivity，sort.check.mjs 新增 5 项用例（父随子升顶/多层孙辈上卷/兄弟取最大/成环保护/无层级兼容），全套通过；版本 1.1.30 → 1.1.31
+2026-12-13 10:52(北京时间) 对抗审查修复 3 项：client.js 删除残留死代码 sessionActivity/workspaceActivity 两个空 Map（声明处全文件无引用）；HANDOFF.md 修正旧文件夹数据的失实描述（实际是 normalizeStore 丢弃 + persist 整体覆盖，下次保存即永久清除，非"原样保留为孤儿"）；test/hierarchy.dom.mjs 修复 jsdom 加载路径脆弱（兼容 WSC_JSDOM 指向包目录或 node_modules 父目录，按包名解析替代 require('.')）且显式指定却加载失败改为非零退出（杜绝静默假绿）。全套离线检查 + jsdom 真实 DOM 冒烟 25 项通过；版本 1.1.29 → 1.1.30
+2026-12-13 10:35(北京时间) 移除虚拟文件夹功能——用户反馈该功能一直导致其它目录无法上升、问题反复，彻底删除：client.js 删文件夹状态/CSS/头行渲染/会话归组/拖放交互/folderLayout 及其活跃度混排；index.js 删 folders/sessionFolders 存储字段、normalizeFoldersMap 等校验函数、/folders 路由与 API 注册；删 test/folders.check.mjs 与 hierarchy.dom.mjs 的文件夹用例；README/RELEASE/package.json 描述同步。保留工作区虚拟层级（hierarchy）与活跃度排序；版本 1.1.28 → 1.1.29
+2026-12-12 21:21(北京时间) 修复：最近对话区 5 条会话行右键无菜单——recentContainer 内是手写<button data-action="open">DOM，非宿主原生[data-row-key^="session:"]行，右键菜单系统不覆盖；新增contextmenu监听把事件派发到同 id 的原生会话行（bubbles + button=2），宿主原生右键菜单随之弹出，与正常对话同等选项；版本 1.1.27 → 1.1.28
+2026-12-12 20:28(北京时间) 修复：虚拟目录与真实目录混排层级错乱——renderWorkspaceFolders 按 folderLayout 返回的 order 组织成"不可拆分块"：顶层虚拟目录及其所有后代（嵌套二级文件夹+会话）作为整体块，会话紧跟其所属文件夹，不再被活跃度重排拆散；group（真实子工作区容器）作为整体块与顶层虚拟目录按活跃度混排，group 内部子行不拆开；修复前会话统一沉到末尾、二级虚拟文件夹被从父目录拆开；版本 1.1.26 → 1.1.27
 2026-12-12 21:00(北京时间) 修复：真实子目录排序未关联会话活跃度——renderWorkspaceFolders 里 sessionActivity.get(id) 用 workspaceId 查 sessionId 键的表（永远 miss，groupRank 恒 0，真实子目录固定排最后）；新增 workspaceActivity 表（workspaceId → 区内会话 max updatedAt），在快照回调里构建，renderWorkspaceFolders 改用 workspaceActivity.get(id)；版本 1.1.27 → 1.1.28
 2026-12-12 20:40(北京时间) 修复：虚拟文件夹缩进与 workspace 头同级——文件夹头改用独立变量 `--dsh-wsc-folder-indent`（值 `depth*12`，顶层文件夹也缩进一层），CSS 叠加在 section 继承的 `--dsh-wsc-indent` 之上，不再覆盖；package.json 重写（编码损坏恢复）；版本 1.1.26 → 1.1.27
 2026-12-11 16:15(北京时间) 修复：2级虚拟文件夹始终排在实际文件夹之上——renderWorkspaceFolders 新增同层混排：group（实际子文件夹容器）与虚拟文件夹头按活跃度统一排序（实际块活跃度 = 区内会话 updatedAt 最大值，无数据时排最后），不再固定实际块在前；folderLayout 返回 folderRanks 供混排用；版本 1.1.25 → 1.1.26

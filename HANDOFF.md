@@ -192,3 +192,41 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **根因**：`renderWorkspaceFolders` 里 `sessionActivity.get(id)` 用 **workspaceId** 去查 `sessionActivity`（key 是 **sessionId**）——永远 miss，`groupRank` 恒 0，真实子目录固定排最后
 - **修复**：新增模块级 `workspaceActivity` 表（workspaceId → 区内会话 max updatedAt），在 `onSnapshot` 回调里从 workspace 快照构建（遍历各工作区的 sessionIds，取 sessionActivity 最大值）；`renderWorkspaceFolders` 改用 `workspaceActivity.get(id)` 查真实子目录活跃度
 - **验收**：重启 DSH → 在有真实子目录和虚拟文件夹的工作区里，真实子目录内部有新会话活动时，它应升到虚拟文件夹之前（不再固定排最后）
+
+## 移除虚拟文件夹功能（2026-12-13，v1.1.29）
+
+> 上方 v1.1.19～v1.1.28 的虚拟文件夹小节保留为历史沿革；本版起该功能已整体移除。
+
+- **用户决定**："关于虚拟目录的代码也都删除掉，现在这个虚拟目录一直有问题，占着位置，其他目录上升不到虚拟目录的前面" —— 连续多轮反馈虚拟文件夹挡住其它目录上升、修复反复无效，用户选择彻底移除
+- **删除范围**（client.js / index.js 的文件夹代码 grep 均 0 处残留）：
+  - client.js：`FOLDER_ICON_SRC`、`normalizeFolders`/`normalizeSessionFolders`/`folderLayout`、文件夹状态变量、`.wsc-folder-*` CSS、`createFolderHeader`/`updateFolderHeader`/`directItemOf`/`renderWorkspaceFolders`/`renderFolders`、`refreshFolders`/`folderApi`/`createFolder`/`deleteFolder`/`renameFolder`/`assignSession`/`beginFolderRename`、`clearFolderHighlight`、会话拖进文件夹与文件夹头交互监听、`sessionActivity`/`workspaceActivity` 活动表及快照构建、renderHierarchy 的 flexSections、菜单"新建文件夹"项与图标槽、`__algo` 导出
+  - index.js：folders/sessionFolders 存储字段、`normalizeStore` 合入逻辑、`FOLDER_DEPTH_MAX`/`normalizeFolderParent`/`normalizeFoldersMap`/`FOLDER_NAME_MAX`/`FOLDER_DEFAULT_NAME`/`normalizeFolderName`/`validateFolderCreate`、`/folders` 路由块与 API 注册
+  - 测试：删 `test/folders.check.mjs`；`hierarchy.dom.mjs` 去掉文件夹钩子字段与文件夹用例（保留层级测试）
+  - 文档：README(.en)/RELEASE/package.json description 去掉虚拟文件夹；CHANGELOG 顶部记录
+- **保留**：工作区虚拟层级（hierarchy 全套）、活跃度排序 G1/G2、最近对话、设置中心
+- **注意（旧数据处理）**：用户 storage 里已有的 `folders`/`sessionFolders` 字段不再被 `normalizeStore` 读取；`readStore()` 归一化后这两个键丢失，随后任何一次 `persist()`（`save`/`hierarchy` 等触发）都会用 `JSON.stringify(data)` 整体覆盖文件，因此旧文件夹数据会在**下一次保存时被永久清除**，并非"原样保留为孤儿"。若日后需要回滚虚拟文件夹，须从本版之前的备份恢复这些数据。
+- **验证**：语法检查 + package/hierarchy/sort/host 全套离线检查绿；版本 1.1.28 → 1.1.29
+
+## 工作区活跃度支持虚拟层级上卷（2026-12-13，v1.1.31）
+
+- **起因**：用户问答"为什么当前会话的父目录 agent-skill 不会自动升到工作区最顶部"——查明 G1 活跃度 `targetOrder` 只统计每个工作区**直属会话**的 updatedAt，父目录自身无新会话时 rank 恒为 createdAt，子目录再热闹也不会带动父目录
+- **实现**：
+  - client.js 新增纯函数 `rollupActivity(selfRank, hierarchy)`：把每个工作区的自身活跃度沿"子→父"链贡献给所有在场祖先（取 max），`seen` 防成环、祖先须在场防悬空父
+  - `targetOrder(items, sessions, hierarchy = {})` 增第三参数：先算各区 selfRank（原逻辑），再 `rollupActivity` 上卷；默认 `{}` 保证旧调用行为不变
+  - `tick()`（G1 纠序）与 `inOrderResolved()`（收敛判定）两个调用点同步传入 `hierarchyMap`，两处用同一套规则，避免纠序/判定不一致抖动
+  - `__algo` 导出 `rollupActivity` 供离线测试
+- **测试**：sort.check.mjs 新增 5 项（父随子升顶 / 多层孙辈上卷到子与父 / 兄弟取最活跃子 / 成环不死循环不丢节点 / 不传层级向后兼容），全套 20 项通过
+- **注意**：hierarchyMap 是模块闭包变量、由 API 异步同步；层级在建好后下次输入解锁时生效，不会即时重排
+- **验证**：语法检查 + package/sort/host/hierarchy 离线检查 + jsdom DOM 冒烟 25 项 + npm pack 全绿；版本 1.1.30 → 1.1.31
+
+## 活跃度上卷改按磁盘路径自动推导（2026-12-13，v1.1.32）
+
+- **起因**：用户反馈"重启后父目录没上升"——诊断发现上一版（v1.1.31）的上卷依赖**手动 hierarchy 映射**（拖放建立的虚拟父子），而真实的磁盘嵌套（`D:\Programs\agent-skill\dsh-workspace-change` → `agent-skill`）并不在 hierarchy 里；现有 hierarchy 只有 `DS BOT→agent-skill`、`bjjl→Windows System` 两条，与用户期望无关
+- **用户决策**：选 A——按磁盘路径自动推导父子（一级即可）；`D:\Programs` 未注册为工作区，不做"爷目录"这层
+- **实现**：
+  - client.js 新增 `pathHierarchy(items)`：用 `WorkspaceView.path`（DSH 快照含该字段，required），把路径规范化（统一斜杠/大小写/去尾分隔符），对每个工作区找其**直接父目录**且该父已注册在场 → 建"子 id → 父 id"映射；隔级祖先不算，`D:\Programs` 未注册故 agent-skill 无父
+  - `tick()` 与 `inOrderResolved()` 两个 targetOrder 调用点改传 `pathHierarchy(items)`；`__algo` 导出 pathHierarchy
+- **真实数据验证**：34 个工作区，agent-skill 原生 index 9 → 上卷后 index 1（local-llm/basalt 等子目录活跃度抬升所致）；`dsh-workspace-change` 的父正确识别为 agent-skill，`agent-skill` 无父
+- **已知行为**：父与子活跃度打平时按原生 index 稳定排序，不保证父一定压过子（本场景 dws 活跃时 dws=0、agent=1）。若需父严格在最上，后续可在排序键给祖先加极小加成
+- **测试**：sort.check.mjs 新增 7 项（路径父子识别/隔级不连/顶层无父/父随子升顶/父超其它顶层/无层级对照）
+- **版本**：1.1.31 → 1.1.32

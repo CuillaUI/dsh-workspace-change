@@ -24,13 +24,6 @@ window.__ModuleLoader__.load({
       + gearTeeth // 八齿
       + '<circle cx="12" cy="12" r="2.6"/></svg>') // 中心孔（齿轮特征）
 
-    /** 文件夹图标（自绘描边文件夹，专供"新建文件夹"菜单项，避免和工作区设置图标混淆） */
-    const FOLDER_ICON_SRC = 'data:image/svg+xml,' + encodeURIComponent( // URL 编码避免特殊字符
-      '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" ' // SVG 外壳
-      + 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' // 描边风格，跟随主题色
-      + '<path d="M3 6.9A1.9 1.9 0 0 1 4.9 5h4.3l2.1 2.3h7.8A1.9 1.9 0 0 1 21 9.2v8.9A1.9 1.9 0 0 1 19.1 20H4.9A1.9 1.9 0 0 1 3 18.1z"/>' // 文件夹主体（含左上角标签页）
-      + '</svg>') // 结束
-
     // —— 常量配置 ——
     const CONFIG_KEY = 'dsh-workspace-change:config:v1'; // 插件配置的 localStorage 持久化键
     const DEBOUNCE_MS = 300; // 快照变化后的防抖延迟（毫秒），合并连续抖动
@@ -51,25 +44,76 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 按工作区磁盘路径推导父子映射：子 id → 直接父工作区 id
+     * 规则：若工作区 A 的路径正好是工作区 B 路径的直接父目录，则 B 的父是 A
+     * 只认已注册、在场、且是直接父目录（不是隔级祖先）的工作区，避免把整条链都算进来
+     * @param {readonly Array<{workspaceId: string, path?: string}>} items 当前工作区快照行
+     * @returns {Record<string, string>} 子 id → 父 id 映射
+     */
+    function pathHierarchy(items) {
+      const normalize = (p) => String(p ?? '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase() // 统一分隔符/大小写、去尾分隔符，便于比较
+      const byPath = new Map() // 规范化路径 → workspaceId
+      for (const item of items) { // 建立路径索引
+        const key = normalize(item.path) // 本工作区规范化路径
+        if (key !== '') byPath.set(key, item.workspaceId) // 空路径跳过
+      }
+      const hierarchy = {} // 子 id → 父 id
+      for (const item of items) { // 逐个找直接父
+        const key = normalize(item.path) // 本工作区路径
+        const slash = key.lastIndexOf('/') // 最后一级分隔符位置
+        if (slash <= 0) continue // 盘符根（如 d:）无父目录，跳过
+        const parentId = byPath.get(key.slice(0, slash)) // 查直接父目录是否已注册
+        if (parentId !== undefined && parentId !== item.workspaceId) hierarchy[item.workspaceId] = parentId // 只认在场的直接父，防自引用
+      }
+      return hierarchy // 返回路径层级
+    }
+
+    /**
+     * 活跃度上卷：把每个工作区的自身活跃度沿虚拟层级贡献给所有祖先
+     * 场景：父目录本身没有新会话，但子目录里聊得热闹时，父目录也应升到顶部
+     * 只沿「子 → 父」向上贡献；祖先必须也在场（在 selfRank 里有键）才算，防悬空父
+     * @param {ReadonlyMap<string, number>} selfRank 工作区 id → 自身活跃度
+     * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
+     * @returns {Map<string, number>} 工作区 id → 上卷后的活跃度（含所有后代的贡献）
+     */
+    function rollupActivity(selfRank, hierarchy) {
+      const result = new Map(selfRank) // 拷贝一份，祖先节点从自身活跃度起步
+      for (const [id, base] of selfRank) { // 逐个后代向上贡献
+        let cursor = hierarchy[id] // 从直接父亲起
+        const seen = new Set([id]) // 防脏数据成环导致死循环
+        while (cursor !== undefined && result.has(cursor) && !seen.has(cursor)) { // 父亲在场且未访问过才继续
+          result.set(cursor, Math.max(result.get(cursor), base)) // 祖先活跃度 = max(自身, 该后代活跃度)
+          seen.add(cursor) // 记录已贡献的祖先
+          cursor = hierarchy[cursor] // 继续上移一层
+        }
+      }
+      return result // 返回上卷后的活跃度表
+    }
+
+    /**
      * 计算目标顺序：按"活跃度"倒序（最新创建 或 最新会话活动 者在前）
-     * 活跃度 = max(工作区 createdAt, 区内所有会话 updatedAt 的最大值)
+     * 活跃度 = max(工作区 createdAt, 区内所有会话 updatedAt 的最大值)，再叠加所有后代工作区的活跃度
      * 同活跃度保持当前相对顺序（稳定排序）
      * @param {readonly Array<{workspaceId: string, createdAt: string, sessionIds?: readonly string[]}>} items 当前工作区快照行
      * @param {{byId?: Record<string, {updatedAt: number}>}|undefined} sessions 会话列表快照（byId 含每会话最后活动时间）
+     * @param {Record<string, string>} hierarchy 虚拟层级映射（子 id → 父 id），用于把子目录活跃度上卷到父目录
      * @returns {string[]} 目标 workspaceId 序列
      */
-    function targetOrder(items, sessions) {
-      return items
-        .map((item, index) => {
-          let rank = Date.parse(item.createdAt); // 基准活跃度 = 自身创建时间（无会话时的兜底）
-          for (const id of item.sessionIds ?? []) { // 遍历该工作区挂载的会话
-            const summary = sessions?.byId?.[id]; // 取会话摘要
-            if (summary !== undefined && Number.isFinite(summary.updatedAt)) {
-              rank = Math.max(rank, summary.updatedAt); // 区内有更新的会话则抬升该区活跃度
-            }
+    function targetOrder(items, sessions, hierarchy = {}) {
+      const selfRank = new Map() // 工作区 id → 自身活跃度（未上卷）
+      for (const item of items) { // 先逐个算自身活跃度
+        let rank = Date.parse(item.createdAt); // 基准活跃度 = 自身创建时间（无会话时的兜底）
+        for (const id of item.sessionIds ?? []) { // 遍历该工作区挂载的会话
+          const summary = sessions?.byId?.[id]; // 取会话摘要
+          if (summary !== undefined && Number.isFinite(summary.updatedAt)) {
+            rank = Math.max(rank, summary.updatedAt); // 区内有更新的会话则抬升该区活跃度
           }
-          return { id: item.workspaceId, rank, index }; // 抽出排序键与原始位次
-        })
+        }
+        selfRank.set(item.workspaceId, rank); // 记录自身活跃度
+      }
+      const rank = rollupActivity(selfRank, hierarchy) // 把后代活跃度上卷到祖先
+      return items
+        .map((item, index) => ({ id: item.workspaceId, rank: rank.get(item.workspaceId) ?? -Infinity, index })) // 抽出上卷后的排序键与原始位次
         .sort((a, b) => (b.rank - a.rank) || (a.index - b.index)) // 活跃度降序；同分按原位次保持稳定
         .map((entry) => entry.id); // 只输出 id 序列
     }
@@ -138,7 +182,7 @@ window.__ModuleLoader__.load({
 
       /* —— G1：工作区按活跃度倒序 —— */
       if (config.sortWorkspaces && items.length >= 2) {
-        const target = targetOrder(items, sessions); // 计算按活跃度倒序的目标序列
+        const target = targetOrder(items, sessions, pathHierarchy(items)); // 目标序列（含磁盘路径子树活跃度上卷）
         const current = items.map((item) => item.workspaceId); // 提取当前实际顺序
         const inOrder = target.every((id, i) => id === current[i]); // 逐位比对判断是否已收敛
         if (!inOrder && attempts < MAX_ATTEMPTS) {
@@ -193,7 +237,7 @@ window.__ModuleLoader__.load({
      */
     function inOrderResolved(items, sessions, config) {
       if (config.sortWorkspaces && items.length >= 2) { // 工作区维度
-        const target = targetOrder(items, sessions) // 目标序
+        const target = targetOrder(items, sessions, pathHierarchy(items)) // 目标序（含磁盘路径子树上卷）
         const current = items.map((item) => item.workspaceId) // 当前序
         if (!target.every((id, i) => id === current[i])) return false // 工作区未收敛
       }
@@ -428,152 +472,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 清洗文件夹表：只保留 id、所属工作区、名字都合法的条目，并清洗 parentId
-     * parentId 非法（自引用/成环/跨工作区）时退回顶层 null
-     * @param {unknown} raw 原始表
-     * @returns {Record<string, {id: string, workspaceId: string, name: string, createdAt: string, parentId: string|null}>} 干净表
-     */
-    function normalizeFolders(raw) {
-      const clean = {} // 第一遍：清洗字段
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return clean // 非对象直接空
-      for (const [folderId, value] of Object.entries(raw)) { // 逐条清洗
-        if (folderId === '' || value === null || typeof value !== 'object') continue // 坏记录丢弃
-        const workspaceId = typeof value.workspaceId === 'string' ? value.workspaceId.trim() : '' // 所属工作区
-        const name = typeof value.name === 'string' ? value.name.trim() : '' // 显示名
-        if (workspaceId === '' || name === '') continue // 缺字段丢弃
-        clean[folderId] = {
-          id: folderId, // 标识
-          workspaceId, // 所属工作区
-          name, // 显示名
-          createdAt: typeof value.createdAt === 'string' ? value.createdAt : '', // 排序时间
-          parentId: null, // 第二遍再清洗
-        }
-      }
-      for (const [folderId, folder] of Object.entries(clean)) { // 第二遍：清洗父子关系
-        const rawParent = raw[folderId]?.parentId // 原始父 id
-        if (typeof rawParent !== 'string' || rawParent === '' || rawParent === folderId) continue // 非法/自引用 → 顶层
-        const parent = clean[rawParent] // 查父（已被第一遍清洗过字段）
-        if (parent === undefined || parent.workspaceId !== folder.workspaceId) continue // 父不存在/跨工作区 → 顶层
-        let cursor = rawParent // 从父向上走查环
-        const seen = new Set([folderId]) // 防环
-        while (cursor !== null && cursor !== undefined && !seen.has(cursor)) {
-          if (cursor === folderId) break // 成环 → 放弃
-          seen.add(cursor) // 记录
-          cursor = clean[cursor]?.parentId ?? null // 上溯（注意：clean 中父的 parentId 可能还没清洗，用 raw 更准）
-          if (cursor !== null && cursor !== undefined && clean[cursor] === undefined) break // 链断了
-        }
-        if (cursor !== null && cursor !== undefined && seen.has(cursor) && cursor === folderId) continue // 成环 → 顶层
-        folder.parentId = rawParent // 合法父子
-      }
-      return clean // 返回
-    }
-
-    /**
-     * 清洗会话归属表：文件夹不存在的悬空条目丢弃
-     * @param {unknown} raw 原始表
-     * @param {Record<string, unknown>} folders 已清洗的文件夹表
-     * @returns {Record<string, string>} 干净表
-     */
-    function normalizeSessionFolders(raw, folders) {
-      const clean = {} // 结果
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return clean // 非对象直接空
-      for (const [sessionId, folderId] of Object.entries(raw)) { // 逐条清洗
-        if (sessionId === '' || typeof folderId !== 'string' || folderId === '') continue // 坏记录丢弃
-        if (folders[folderId] === undefined) continue // 文件夹已删，归属作废
-        clean[sessionId] = folderId // 保留
-      }
-      return clean // 返回
-    }
-
-    /**
-     * 计算一个工作区区块里文件夹与会话的显示顺序（支持文件夹嵌套）
-     * 布局：最新未归组会话置顶 → 同级文件夹按活跃度（max(创建时间, 内会话最新活动)）倒序，每个文件夹后紧跟其子文件夹（递归）与该文件夹的会话，未归组会话排最后
-     * @param {{id: string, parentId?: string|null, createdAt?: string}[]} folders 该工作区的文件夹（已按创建时间排序）
-     * @param {readonly string[]} sessionIds 会话 id（原生顺序）
-     * @param {Record<string, string>} assign 会话 id → 文件夹 id
-     * @param {Set<string>} collapsed 已折叠的文件夹
-     * @param {Map<string, number>|undefined} activity 会话 id → updatedAt（缺省不启用提顶与活跃度排序）
-     * @returns {{order: string[], hidden: Set<string>}} order 里以 `folder:`/`session:` 前缀区分
-     */
-    function folderLayout(folders, sessionIds, assign, collapsed, activity) {
-      const known = new Set(folders.map((folder) => folder.id)) // 本工作区的文件夹集合
-      const byFolder = new Map() // 文件夹 id → 会话 id 列表
-      const rest = [] // 未归组会话
-      for (const sessionId of sessionIds) { // 按原生顺序分类
-        const folderId = assign[sessionId] // 归属
-        if (folderId !== undefined && known.has(folderId)) { // 属于本工作区的文件夹
-          const bucket = byFolder.get(folderId) // 取桶
-          if (bucket === undefined) byFolder.set(folderId, [sessionId]) // 首次建桶
-          else bucket.push(sessionId) // 追加
-        } else rest.push(sessionId) // 未归组
-      }
-      // 找出未归组里活动时间最新的会话（严格大于保持稳定；无活动数据时不提顶，退回旧布局）
-      let top = -1 // 最新会话在 rest 中的下标（-1 = 不提顶）
-      let topRank = -Infinity // 当前最大活动时间
-      if (activity !== undefined && rest.length > 0) { // 有活动数据才参与判定
-        for (let i = 0; i < rest.length; i += 1) { // 遍历未归组会话
-          const rank = activity.get(rest[i]) ?? -Infinity // 该会话活动时间（缺失按沉底）
-          if (rank > topRank) { topRank = rank; top = i } // 更新最新（同分保持先出现者）
-        }
-      }
-      const restTail = top >= 0 ? [...rest.slice(0, top), ...rest.slice(top + 1)] : rest // 除提顶者外的其余未归组（保持原顺序）
-      const childrenOf = new Map() // 父文件夹 id → 子文件夹列表
-      const roots = [] // 顶层文件夹
-      for (const folder of folders) { // 分类父子
-        const parent = folder.parentId // 父 id
-        if (parent !== null && parent !== undefined && known.has(parent) && parent !== folder.id) {
-          const bucket = childrenOf.get(parent) // 取子列表
-          if (bucket === undefined) childrenOf.set(parent, [folder]) // 首次建桶
-          else bucket.push(folder) // 追加
-        } else roots.push(folder) // 顶层
-      }
-      // 文件夹活跃度 = max(创建时间, 文件夹内所有会话的最新活动时间)；同级按活跃度倒序（稳定排序）
-      const folderRank = new Map() // 文件夹 id → 活跃度毫秒数
-      for (const folder of folders) { // 逐个计算直接归属的会话活跃度
-        let rank = Number.isFinite(Date.parse(folder.createdAt)) ? Date.parse(folder.createdAt) : 0 // 创建时间兜底 0
-        for (const sessionId of byFolder.get(folder.id) ?? []) { // 该文件夹下直接挂的会话
-          const at = activity?.get(sessionId) // 会话活动时间
-          if (at !== undefined && at > rank) rank = at // 有更新活动则抬升
-        }
-        folderRank.set(folder.id, rank) // 登记直接活跃度
-      }
-      const folderById = new Map(folders.map((folder) => [folder.id, folder])) // id → 文件夹（上溯用）
-      for (const folder of folders) { // 把子树的活跃度向祖先传播：更深层有新活动，整条父链都该抬升
-        const own = folderRank.get(folder.id) // 自身当前活跃度
-        let cursor = folder.parentId // 从父开始上走
-        const seen = new Set([folder.id]) // 防御脏数据成环
-        while (cursor !== null && cursor !== undefined && folderById.has(cursor) && !seen.has(cursor)) {
-          seen.add(cursor) // 记录已访问
-          if (own > (folderRank.get(cursor) ?? 0)) folderRank.set(cursor, own) // 祖先更旧则抬到同值
-          cursor = folderById.get(cursor).parentId // 继续上移
-        }
-      }
-      const byRankDesc = (left, right) => folderRank.get(right.id) - folderRank.get(left.id) // 活跃度降序（sort 现代引擎稳定，同分保持创建顺序）
-      roots.sort(byRankDesc) // 顶层文件夹按活跃度重排
-      for (const bucket of childrenOf.values()) bucket.sort(byRankDesc) // 每个父下的子文件夹按活跃度重排
-      const order = [] // 显示序列
-      const hidden = new Set() // 折叠隐藏的会话
-      const hiddenFolders = new Set() // 折叠隐藏的文件夹头（祖先被折叠）
-      if (top >= 0) order.push(`session:${rest[top]}`) // 最新未归组会话置顶（排到所有文件夹之前）
-      const emit = (folder, ancestorHidden) => { // 递归展开一个文件夹及其子树
-        order.push(`folder:${folder.id}`) // 文件夹头
-        const selfHidden = ancestorHidden || collapsed.has(folder.id) // 自身或祖先折叠 → 隐藏子树
-        if (ancestorHidden) hiddenFolders.add(folder.id) // 祖先折叠 → 隐藏该文件夹头
-        for (const sessionId of byFolder.get(folder.id) ?? []) { // 该文件夹下的会话
-          order.push(`session:${sessionId}`) // 会话
-          if (selfHidden) hidden.add(sessionId) // 折叠则隐藏
-        }
-        for (const child of childrenOf.get(folder.id) ?? []) emit(child, selfHidden) // 递归子文件夹
-      }
-      for (const folder of roots) emit(folder, false) // 从顶层展开
-      for (const folder of folders) { // 成环兜底：漏掉的文件夹也输出
-        if (!order.includes(`folder:${folder.id}`)) emit(folder, false) // 补上
-      }
-      for (const sessionId of restTail) order.push(`session:${sessionId}`) // 其余未归组排最后
-      return { order, hidden, hiddenFolders, folderRanks: folderRank } // 返回（folderRanks 供混排用）
-    }
-
-    /**
      * 创建帧级合并调度器：一帧最多执行一次，执行中再请求则顺延到下一帧
      * 观察器回调只调用 request，绝不在回调里直接改 DOM（这是卡死的根因）
      * @param {(callback: () => void) => void} scheduleFrame 帧调度（浏览器为 requestAnimationFrame）
@@ -788,15 +686,6 @@ window.__ModuleLoader__.load({
     const HIERARCHY_MIME = 'application/x-wsc-workspace' // 拖放自定义 MIME（与原生 text/plain 隔离）
     const HIERARCHY_OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] } // 结构变动 + 原生展开态
 
-    // —— 虚拟文件夹：状态 ——
-    let folderMap = {} // 文件夹 id → { id, workspaceId, name, createdAt }
-    let sessionFolderMap = {} // 会话 id → 文件夹 id（只影响侧栏显示，不动会话 cwd）
-    const folderCollapsed = new Set() // 折叠的文件夹（仅本次会话）
-    let folderDragTarget = null // 会话拖动时高亮的目标元素
-    const FOLDER_SESSION_MIME = 'application/x-wsc-session' // 拖会话用的自定义 MIME
-    const sessionActivity = new Map() // 会话 id → updatedAt（快照刷新，供"最新会话提顶"判定）
-    const workspaceActivity = new Map() // 工作区 id → 区内会话 max updatedAt（快照刷新，供真实子目录活跃度排序）
-
     /** 帧调度器：观察器只 request，真正的 DOM 写入都在这里合并执行 */
     const hierarchyScheduler = createFrameScheduler(
       typeof requestAnimationFrame === 'function' ? (callback) => { requestAnimationFrame(callback) } : (callback) => { setTimeout(callback, 16) },
@@ -815,23 +704,6 @@ window.__ModuleLoader__.load({
       style.setAttribute('data-wsc-style', 'hierarchy') // 便于卸载时清理
       style.textContent = [
         '[data-row-key^="workspace:"],[data-row-key^="session:"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px)) !important;}', // 原生缩进 + 虚拟缩进
-        // —— 文件夹头：完全复用原生 projectRow 的 token 与尺寸 ——
-        '.wsc-folder-row{display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap, 8px);height:32px;box-sizing:border-box;border-radius:var(--dsw-radius-md, 6px);border-inline:var(--dsh-sidebar-paint-inset, 0px) solid transparent;background-clip:padding-box;padding:0 8px;padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px) + var(--dsh-wsc-folder-indent, 0px));cursor:pointer;user-select:none;color:var(--dsw-alias-label-primary, inherit);flex:none;font-size:14px;}', // 与原生行同规格（folder-indent 独立叠加，不覆盖 section 的 indent）
-        '@media (hover: hover){.wsc-folder-row:hover{background-color:var(--dsw-alias-interactive-bg-hover);}}', // 悬停底色（原生同款）
-        '.wsc-folder-slot{flex:none;width:16px;height:20px;display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary);}', // 与原生 slot 同规格
-        '.wsc-folder-icon-slot{display:inline-flex;}', // 文件夹图标槽默认显示
-        '.wsc-folder-chevron-slot{display:none;}', // 三角槽默认隐藏（原生 hover 才出现）
-        '@media (hover: hover){.wsc-folder-row:hover .wsc-folder-icon-slot{display:none;}}', // hover 隐藏文件夹图标
-        '@media (hover: hover){.wsc-folder-row:hover .wsc-folder-chevron-slot{display:inline-flex;}}', // hover 显示三角
-        '.wsc-folder-glyph{display:block;width:16px;height:16px;background:currentColor;opacity:0.85;clip-path:polygon(0 18%,42% 18%,55% 34%,100% 34%,100% 88%,0 88%);}', // 文件夹形状（clip-path 描出原生轮廓）
-        '.wsc-folder-arrow{display:block;width:0;height:0;border-left:5px solid currentColor;border-top:4px solid transparent;border-bottom:4px solid transparent;transition:transform 150ms var(--ds-ease-in-out);}', // 实心右三角（原生同款）
-        '.wsc-folder-arrow.wsc-folder-open{transform:rotate(90deg);}', // 展开时朝下（原生 arrowOpen 同款旋转）
-        '.wsc-folder-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px;}', // 与原生 title 同规格
-        '.wsc-folder-count{flex:none;font-size:11px;opacity:0.5;line-height:20px;}', // 会话数弱化
-        '.wsc-folder-actions{display:none;align-items:center;gap:2px;flex:none;}', // 操作区默认隐藏
-        '@media (hover: hover){.wsc-folder-row:hover .wsc-folder-actions{display:inline-flex;}}', // hover 显示操作区（原生 rowActions 同款）
-        '.wsc-folder-action{padding:0 4px;font-size:11px;opacity:0.7;cursor:pointer;line-height:20px;}', // 操作按钮
-        '.wsc-folder-action:hover{opacity:1;}', // 操作按钮悬停加深
       ].join('') // 合并成一条样式
       document.head.append(style) // 注入
     }
@@ -946,11 +818,10 @@ window.__ModuleLoader__.load({
       const depths = hierarchyDepths(live, ids) // 深度表
       syncCollapseWithNative(entries) // 先把折叠态对齐原生展开/收起
       const hidden = hiddenByCollapse(live, hierarchyCollapsed) // 折叠隐藏集合
-      const flexSections = renderFolders(entries) // 文件夹渲染（返回需要 flex 的区块）
       for (const entry of entries) { // 逐区块渲染
         const { id, section } = entry // 拆解
         writeHierarchyIndent(section, depths.get(id) ?? 1) // 缩进
-        const wantDisplay = hidden.has(id) ? 'none' : (flexSections.has(section) ? 'flex' : '') // 折叠隐藏 > 文件夹 flex > 原生
+        const wantDisplay = hidden.has(id) ? 'none' : '' // 折叠隐藏 → none，否则还原原生（不再有文件夹 flex）
         if (section.style.display !== wantDisplay) section.style.display = wantDisplay // 只在变化时写
       }
       applyHierarchyOrder(tree, entries, live) // 显示顺序
@@ -993,387 +864,6 @@ window.__ModuleLoader__.load({
         const value = String(index) // 目标序号
         if (sequence[index].style.order !== value) sequence[index].style.order = value // 只在变化时写
       }
-    }
-
-    /**
-     * 创建一个文件夹头行，结构与样式完全对齐 DSH 原生工作区行
-     * 原生：projectRow(flex/32px/gap/radius/padding/14px) → folder 槽 + chevron 槽 + text + actions
-     * @param {{id: string, name: string}} folder 文件夹
-     * @returns {HTMLElement} 头行元素
-     */
-    function createFolderHeader(folder) {
-      const header = document.createElement('div') // 头行（对齐原生 projectRow）
-      header.setAttribute('data-wsc-folder-header', folder.id) // 标识
-      header.className = 'wsc-folder-row' // 样式类（规则见注入样式表，全部复用原生 token）
-      // —— 前导槽 1：文件夹图标（hover 时由 CSS 隐藏，露出三角）——
-      const folderSlot = document.createElement('span') // 文件夹图标槽（16x20 对齐原生 slot）
-      folderSlot.className = 'wsc-folder-slot wsc-folder-icon-slot' // 样式类
-      const folderIcon = document.createElement('span') // 文件夹图标（描边路径，形状=原生文件夹）
-      folderIcon.className = 'wsc-folder-glyph' // 样式类
-      folderSlot.append(folderIcon) // 放入槽
-      // —— 前导槽 2：展开三角（默认隐藏，hover 显示，对齐原生 chevron）——
-      const chevronSlot = document.createElement('span') // 三角槽
-      chevronSlot.className = 'wsc-folder-slot wsc-folder-chevron-slot' // 样式类
-      const chevron = document.createElement('span') // 填充三角（原生是 IconTriangleRightFillRegular）
-      chevron.setAttribute('data-wsc-folder-chevron', '') // 标记
-      chevron.className = 'wsc-folder-arrow wsc-folder-open' // 样式类（默认展开，三角朝下）
-      chevronSlot.append(chevron) // 放入槽
-      // —— 文本区（对齐原生 projectText/title：14px/20px、单行省略）——
-      const name = document.createElement('span') // 名字
-      name.setAttribute('data-wsc-folder-name', '') // 标记
-      name.className = 'wsc-folder-title' // 样式类
-      name.textContent = folder.name // 名字文本
-      const count = document.createElement('span') // 会话数（原生没有，弱化放右侧）
-      count.setAttribute('data-wsc-folder-count', '') // 标记
-      count.className = 'wsc-folder-count' // 样式类
-      // —— 操作区（对齐原生 rowActions，hover 显示）——
-      const actions = document.createElement('span') // 操作区
-      actions.className = 'wsc-folder-actions' // 样式类
-      const add = document.createElement('span') // 新建子文件夹按钮
-      add.setAttribute('data-wsc-folder-add', '') // 标记
-      add.textContent = '＋' // 加号
-      add.setAttribute('title', '在此文件夹下新建子文件夹') // 提示
-      add.className = 'wsc-folder-action' // 样式类
-      const remove = document.createElement('span') // 删除按钮
-      remove.setAttribute('data-wsc-folder-delete', '') // 标记
-      remove.textContent = '✕' // 叉号
-      remove.setAttribute('title', '删除文件夹（会话回到未分组）') // 提示
-      remove.className = 'wsc-folder-action' // 样式类
-      actions.append(add, remove) // 放入操作区
-      header.append(folderSlot, chevronSlot, name, count, actions) // 组装（与原生列顺序一致）
-      return header // 返回
-    }
-
-    /**
-     * 更新文件夹头行的名字、会话数、折叠字形（改名中不动内容）
-     * @param {HTMLElement} header 头行
-     * @param {{id: string, name: string}} folder 文件夹
-     * @param {number} count 当前显示的会话数
-     * @param {Set<string>} collapsed 折叠集合
-     * @returns {void}
-     */
-    function updateFolderHeader(header, folder, count, collapsed) {
-      const chevron = header.querySelector('[data-wsc-folder-chevron]') // 展开三角
-      if (chevron !== null && chevron.classList.contains('wsc-folder-open') === collapsed.has(folder.id)) { // 展开态类名需与折叠态相反
-        if (collapsed.has(folder.id)) chevron.classList.remove('wsc-folder-open') // 折叠：去掉展开类（三角朝右）
-        else chevron.classList.add('wsc-folder-open') // 展开：加展开类（三角朝下）
-      }
-      if (header.dataset.wscEditing === '1') return // 正在改名：不动内容
-      const nameEl = header.querySelector('[data-wsc-folder-name]') // 名字节点
-      if (nameEl !== null && nameEl.textContent !== folder.name) nameEl.textContent = folder.name // 只在变化时写
-      const countEl = header.querySelector('[data-wsc-folder-count]') // 计数节点
-      const text = count > 0 ? String(count) : '' // 0 不显示
-      if (countEl !== null && countEl.textContent !== text) countEl.textContent = text // 只在变化时写
-    }
-
-    /**
-     * 取元素在容器里的"直接子项"：DSH 会给行套一层 span（HoverCard），order/display 必须写在直接子项上
-     * @param {HTMLElement} container 容器（工作区区块）
-     * @param {HTMLElement} element 行或任意后代
-     * @returns {HTMLElement|null} 直接子项；不在容器内返回 null
-     */
-    function directItemOf(container, element) {
-      let node = element // 从目标向上找
-      while (node !== null && node.parentElement !== container) node = node.parentElement // 直到父就是容器
-      return node // 找不到时 node 为 null
-    }
-
-    /**
-     * 渲染一个工作区区块里的文件夹与会话归属
-     * 会话行外层还有 span 包裹，所以排序与隐藏都作用在"直接子项"上
-     * @param {{ id: string, section: HTMLElement, row: HTMLElement }} entry 工作区区块
-     * @param {{id: string, name: string}[]} folders 该工作区的文件夹（按创建顺序）
-     * @param {boolean} workspaceCollapsed 该工作区是否被原生收起
-     * @returns {boolean} 该区块是否需要 flex（order 才生效）
-     */
-    function renderWorkspaceFolders(entry, folders, workspaceCollapsed) {
-      const section = entry.section // 区块
-      const children = Array.from(section.children) // 直接子元素
-      const headers = new Map() // 文件夹 id → 头行
-      for (const el of children) { // 找出已注入的头行
-        const id = el.getAttribute('data-wsc-folder-header') // 标记
-        if (id !== null) headers.set(id, el) // 记录
-      }
-      const sessionIds = [] // 会话 id（原生顺序）
-      const itemBySession = new Map() // 会话 id → 直接子项
-      for (const row of section.querySelectorAll('[data-row-key^="session:"]')) { // 区块内所有会话行
-        const sessionId = (row.getAttribute('data-row-key') ?? '').slice('session:'.length) // 会话 id
-        if (sessionId === '') continue // 异常跳过
-        const item = directItemOf(section, row) // 取直接子项
-        if (item === null || itemBySession.has(sessionId)) continue // 不在本级或重复
-        sessionIds.push(sessionId) // 记录顺序
-        itemBySession.set(sessionId, item) // 记录元素
-      }
-      if (folders.length === 0) { // 没有文件夹：还原成原生布局
-        for (const el of headers.values()) el.remove() // 移除头行
-        if (section.style.flexDirection !== '') section.style.flexDirection = '' // 还原方向
-        for (const el of Array.from(section.children)) if (el.style.order !== '') el.style.removeProperty('order') // 清 order
-        for (const item of new Set(itemBySession.values())) if (item.style.display !== '') item.style.removeProperty('display') // 清折叠隐藏
-        return false // 不需要 flex
-      }
-      if (section.style.flexDirection !== 'column') section.style.flexDirection = 'column' // 纵向排列（display 由层级渲染统一决定）
-      const keep = new Set(folders.map((folder) => folder.id)) // 仍存在的文件夹
-      for (const [id, el] of headers) { // 清理已删除的文件夹头
-        if (keep.has(id)) continue // 保留
-        el.remove() // 移除
-        headers.delete(id) // 出表
-      }
-      const { order, hidden, hiddenFolders, folderRanks } = folderLayout(folders, sessionIds, sessionFolderMap, folderCollapsed, sessionActivity) // 计算顺序与隐藏（最新未归组会话提顶）+ 活跃度表
-      const counts = new Map(folders.map((folder) => [folder.id, 0])) // 计数初始化
-      for (const sessionId of sessionIds) { // 统计各文件夹的会话数
-        const folderId = sessionFolderMap[sessionId] // 归属
-        if (folderId !== undefined && counts.has(folderId)) counts.set(folderId, (counts.get(folderId) ?? 0) + 1) // 累加
-      }
-      const folderById = new Map(folders.map((folder) => [folder.id, folder])) // id → 文件夹
-      for (const folder of folders) { // 确保头行存在并更新
-        let header = headers.get(folder.id) // 已有头行
-        if (header === undefined) { // 需要新建
-          header = createFolderHeader(folder) // 创建
-          section.append(header) // 挂进区块
-          headers.set(folder.id, header) // 记录
-        }
-        updateFolderHeader(header, folder, counts.get(folder.id) ?? 0, folderCollapsed) // 更新内容
-        let depth = 1 // 层级（根 = 1）
-        for (let cursor = folder.parentId; cursor !== null && cursor !== undefined && folderById.has(cursor) && depth < 6;) { // 沿父链上溯
-          depth += 1 // 层数递增
-          cursor = folderById.get(cursor).parentId // 上移
-        }
-        const indent = `${depth * 12}px` // 每层缩进 12px（根文件夹也缩进一层，对齐工作区下的实际子级）
-        if (header.style.getPropertyValue('--dsh-wsc-folder-indent') !== indent) header.style.setProperty('--dsh-wsc-folder-indent', indent) // 只在变化时写（独立变量，不覆盖 section 的 indent）
-        const want = workspaceCollapsed || hiddenFolders.has(folder.id) ? 'none' : '' // 工作区收起 或 祖先文件夹折叠 → 隐藏文件夹头
-        if (header.style.display !== want) header.style.display = want // 只在变化时写
-      }
-      const workspaceItem = directItemOf(section, entry.row) ?? entry.row // 工作区头行的直接子项
-      const sequence = [workspaceItem] // 工作区头行第一
-      const group = children.find((el) => el.getAttribute('role') === 'group') // 原生子工作区容器
-
-      // 计算顶层虚拟文件夹集合（parentId 非法或父文件夹不在场即为顶层）
-      const known = new Set(folders.map((folder) => folder.id))
-      const topLevelFolderIds = new Set()
-      for (const folder of folders) {
-        const parent = folder.parentId
-        if (parent === null || parent === undefined || !known.has(parent) || parent === folder.id) {
-          topLevelFolderIds.add(folder.id) // 顶层文件夹：不随子文件夹拆开
-        }
-      }
-
-      // 按 folderLayout 返回的 order 组织成"块"：每个顶层文件夹及其所有后代（嵌套子文件夹+会话）为一个不可拆分的块
-      // 这样可保证二级虚拟目录紧跟其一级父目录，不会被活跃度重排拆散
-      const blocks = [] // 待排序的顶层块：虚拟目录块 + 散项会话块 + group 块
-      let currentBlock = null // 当前正在填充的顶层文件夹块
-      let isFirstItem = true // order 数组的第一个元素标志（用于最新未归组会话置顶）
-      for (const key of order) { // order 已按层级展开：folder:X → 其直接会话 → 子文件夹 → 其会话 …
-        if (key.startsWith('folder:')) {
-          const folderId = key.slice('folder:'.length) // 文件夹 id
-          if (topLevelFolderIds.has(folderId)) { // 遇到新的顶层文件夹：开启新块
-            currentBlock = { type: 'folder', id: folderId, items: [], rank: folderRanks.get(folderId) ?? 0 }
-            blocks.push(currentBlock)
-          }
-          if (currentBlock !== null) { // 将文件夹头加入当前块（子文件夹也归入其祖先的块，保持层级）
-            const element = headers.get(folderId)
-            if (element !== undefined) currentBlock.items.push({ type: 'folder', element })
-          }
-          isFirstItem = false
-        } else if (key.startsWith('session:')) {
-          const sessionId = key.slice('session:'.length) // 会话 id
-          const element = itemBySession.get(sessionId) // 会话直接子项
-          if (element !== undefined) {
-            if (currentBlock !== null) {
-              currentBlock.items.push({ type: 'session', element }) // 会话紧跟其所属文件夹
-            } else {
-              // 不属于任何文件夹的会话（最新未归组置顶，或其余未归组）：单独成块
-              const sessionRank = isFirstItem ? Infinity : (sessionActivity.get(sessionId) ?? -Infinity)
-              blocks.push({ type: 'loose', items: [{ type: 'session', element }], rank: sessionRank })
-            }
-          }
-          isFirstItem = false
-        }
-      }
-
-      // group 块（真实子工作区）作为一个整体块，与顶层虚拟目录按活跃度混排；group 内部子行不拆开
-      if (group !== undefined) {
-        let groupRank = 0 // 实际块活跃度（无数据时 0，排最后）
-        for (const row of group.querySelectorAll('[data-row-key^="workspace:"]')) { // 遍历 group 内实际子工作区行
-          const id = (row.getAttribute('data-row-key') ?? '').slice('workspace:'.length) // 子工作区 id
-          if (id === '') continue // 跳过非工作区行
-          const at = workspaceActivity.get(id) // 该子工作区的活跃度（区内会话 max updatedAt）
-          if (Number.isFinite(at) && at > groupRank) groupRank = at // 有更新活动则抬升
-        }
-        blocks.push({ type: 'group', element: group, rank: groupRank, items: [{ type: 'group', element: group }] })
-      }
-
-      // 所有块按活跃度降序排列；块内部保持 folderLayout 已计算好的层级顺序
-      blocks.sort((a, b) => b.rank - a.rank) // 活跃度降序（同分保持原序）
-      for (const block of blocks) { // 按块顺序展开到 sequence
-        for (const item of block.items) {
-          if (item.element !== undefined) sequence.push(item.element) // 插入 DOM 元素
-        }
-      }
-      const overflowRow = section.querySelector('[data-row-key^="overflow:"]') // "显示更多会话"按钮
-      const overflowItem = overflowRow === null ? null : directItemOf(section, overflowRow) // 其直接子项
-      if (overflowItem !== null) sequence.push(overflowItem) // 放最后
-      for (const el of Array.from(section.children)) if (!sequence.includes(el)) sequence.push(el) // 兜底：没排到的追加
-      sequence.forEach((el, index) => { // 逐个写 order
-        const value = String(index) // 目标序号
-        if (el.style.order !== value) el.style.order = value // 只在变化时写
-      })
-      for (const [sessionId, item] of itemBySession) { // 折叠隐藏
-        const want = hidden.has(sessionId) ? 'none' : '' // 目标 display
-        if (item.style.display !== want) item.style.display = want // 只在变化时写
-      }
-      return true // 需要 flex（order 才生效）
-    }
-
-    /**
-     * 逐个工作区渲染文件夹
-     * @param {{ id: string, section: HTMLElement, row: HTMLElement }[]} entries 区块
-     * @returns {Set<HTMLElement>} 需要 flex 布局的区块（display 由层级渲染统一写入）
-     */
-    function renderFolders(entries) {
-      const byWorkspace = new Map() // 工作区 → 文件夹列表
-      for (const folder of Object.values(folderMap)) { // 按工作区分组
-        const bucket = byWorkspace.get(folder.workspaceId) // 取桶
-        if (bucket === undefined) byWorkspace.set(folder.workspaceId, [folder]) // 首次建桶
-        else bucket.push(folder) // 追加
-      }
-      for (const bucket of byWorkspace.values()) { // 按创建时间排序
-        bucket.sort((left, right) => (left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0)) // 稳定的先后
-      }
-      const flexSections = new Set() // 需要 flex 的区块
-      for (const entry of entries) { // 逐区块
-        const collapsed = entry.row.getAttribute('aria-expanded') === 'false' // 工作区是否被原生收起（原生行写 aria-expanded）
-        if (renderWorkspaceFolders(entry, byWorkspace.get(entry.id) ?? [], collapsed)) flexSections.add(entry.section) // 记录
-      }
-      return flexSections // 返回
-    }
-
-    /**
-     * 从宿主拉取最新文件夹与会话归属
-     * @returns {Promise<void>} 拉取完成
-     */
-    async function refreshFolders() {
-      try {
-        const response = await fetch('/api/workspace-change/folders', { // 查询路由
-          method: 'POST',
-          headers: { 'content-type': 'application/json' }, // JSON 头
-          body: JSON.stringify({ action: 'list' }), // 只读动作
-        })
-        if (!response.ok) return // HTTP 失败保留旧状态
-        const body = await response.json() // 解析外壳
-        if (body.ok === false || body.value?.folders === undefined) return // 业务失败保留旧状态
-        folderMap = normalizeFolders(body.value.folders) // 更新文件夹表
-        sessionFolderMap = normalizeSessionFolders(body.value.sessionFolders, folderMap) // 更新归属表
-        hierarchyScheduler.request() // 排一次重绘
-      } catch { /* 网络失败保留旧状态 */ }
-    }
-
-    /**
-     * 调用文件夹 API 并把返回快照写回状态
-     * @param {string} action 动作名
-     * @param {Record<string, unknown>} payload 参数
-     * @returns {Promise<boolean>} 是否成功
-     */
-    async function folderApi(action, payload) {
-      try {
-        const response = await fetch('/api/workspace-change/folders', { // 文件夹路由
-          method: 'POST',
-          headers: { 'content-type': 'application/json' }, // JSON 头
-          body: JSON.stringify({ action, ...payload }), // 动作 + 参数
-        })
-        const body = await response.json() // 解析外壳
-        if (body.ok === false) { // 被拒绝（工作区/文件夹不存在、名字非法）
-          console.warn('[dsh-workspace-change] 文件夹操作被拒绝：', action, body.error?.code, body.error?.message) // 诊断
-          return false // 未生效
-        }
-        folderMap = normalizeFolders(body.value?.folders ?? {}) // 更新文件夹表
-        sessionFolderMap = normalizeSessionFolders(body.value?.sessionFolders ?? {}, folderMap) // 更新归属表
-        hierarchyScheduler.request() // 重绘
-        return true // 成功
-      } catch (error) {
-        console.warn('[dsh-workspace-change] 文件夹操作失败：', action, error) // 诊断
-        return false // 失败
-      }
-    }
-
-    /**
-     * 在某个工作区或某个文件夹下新建文件夹，并立刻进入改名
-     * @param {string} workspaceId 工作区 id
-     * @param {string|null} parentId 父文件夹 id（null = 建在工作区顶层）
-     * @returns {Promise<void>} 完成
-     */
-    async function createFolder(workspaceId, parentId = null) {
-      const before = new Set(Object.keys(folderMap)) // 记录已有 id
-      if (!await folderApi('create', { workspaceId, parentId })) return // 失败即止
-      const created = Object.keys(folderMap).find((id) => !before.has(id)) // 找出新建的那个
-      hierarchyScheduler.flush() // 先渲染出文件夹头
-      if (created !== undefined) beginFolderRename(created) // 直接进入改名
-    }
-
-    /**
-     * 删除文件夹（会话回到未分组，不删任何会话）
-     * @param {string} folderId 文件夹 id
-     * @returns {Promise<void>} 完成
-     */
-    async function deleteFolder(folderId) {
-      folderCollapsed.delete(folderId) // 清折叠登记
-      await folderApi('delete', { folderId }) // 调接口
-    }
-
-    /**
-     * 改文件夹名
-     * @param {string} folderId 文件夹 id
-     * @param {string} name 新名字
-     * @returns {Promise<void>} 完成
-     */
-    async function renameFolder(folderId, name) {
-      await folderApi('rename', { folderId, name }) // 调接口
-    }
-
-    /**
-     * 把会话放进文件夹（folderId 为 null 表示移出）
-     * @param {string} sessionId 会话 id
-     * @param {string|null} folderId 目标文件夹
-     * @returns {Promise<void>} 完成
-     */
-    async function assignSession(sessionId, folderId) {
-      await folderApi('assign', { sessionId, folderId }) // 调接口
-    }
-
-    /**
-     * 进入文件夹改名：把名字换成输入框，Enter/失焦保存，Esc 取消
-     * @param {string} folderId 文件夹 id
-     * @returns {void}
-     */
-    function beginFolderRename(folderId) {
-      const folder = folderMap[folderId] // 取文件夹
-      if (folder === undefined) return // 已不存在
-      const header = document.querySelector(`[data-wsc-folder-header="${folderId}"]`) // 找到头行
-      if (header === null || header.dataset.wscEditing === '1') return // 没渲染或已在改名
-      const nameEl = header.querySelector('[data-wsc-folder-name]') // 名字节点
-      if (nameEl === null) return // 结构异常
-      header.dataset.wscEditing = '1' // 标记正在改名（渲染时跳过这个头）
-      const input = document.createElement('input') // 输入框
-      input.value = folder.name // 初始值
-      input.style.cssText = 'flex:1;min-width:0;font:inherit;font-size:12px;padding:1px 4px;border:1px solid var(--dsw-alias-border-l3,#d0d7de);border-radius:4px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;' // 与行内风格一致
-      const finish = (save) => { // 收尾
-        if (header.dataset.wscEditing !== '1') return // 已经结束（避免 blur 与回车重复触发）
-        header.dataset.wscEditing = '' // 先解除标记
-        const value = input.value // 读新值
-        if (input.parentElement !== null) { // 输入框还在 DOM 里才换回文本（渲染可能已重建头行）
-          nameEl.textContent = folder.name // 先还原，成功后由渲染更新
-          input.replaceWith(nameEl) // 换回文本
-        }
-        if (save) void renameFolder(folderId, value) // 保存
-        else hierarchyScheduler.request() // 取消则重绘还原
-      }
-      input.addEventListener('keydown', (event) => { // 键盘
-        if (event.key === 'Enter') { event.preventDefault(); finish(true) } // 回车保存
-        else if (event.key === 'Escape') { event.preventDefault(); finish(false) } // Esc 取消
-      })
-      input.addEventListener('blur', () => { finish(true) }) // 失焦保存
-      nameEl.replaceWith(input) // 换上输入框
-      input.focus() // 聚焦
-      input.select() // 全选便于覆盖
     }
 
     /**
@@ -1452,17 +942,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 清除会话拖放的高亮
-     * @returns {void}
-     */
-    function clearFolderHighlight() {
-      if (folderDragTarget === null) return // 没有高亮
-      folderDragTarget.style.removeProperty('outline') // 取消描边
-      folderDragTarget.style.removeProperty('outline-offset') // 取消偏移
-      folderDragTarget = null // 复位
-    }
-
-    /**
      * 给工作区树绑定拖放：拖工作区行到另一个工作区行即建立父子关系
      * @param {HTMLElement} tree 树容器
      * @returns {void}
@@ -1472,10 +951,6 @@ window.__ModuleLoader__.load({
       hierarchyBound = tree // 记录
       const rowOf = (target) => (target instanceof Element ? target.closest('[data-row-key^="workspace:"]') : null) // 就近取工作区行
       const idOf = (row) => (row === null ? '' : (row.getAttribute('data-row-key') ?? '').slice('workspace:'.length)) // 行 → 工作区 id
-      const sessionRowOf = (target) => (target instanceof Element ? target.closest('[data-row-key^="session:"]') : null) // 就近取会话行
-      const sessionIdOf = (row) => (row === null ? '' : (row.getAttribute('data-row-key') ?? '').slice('session:'.length)) // 行 → 会话 id
-      const folderHeaderOf = (target) => (target instanceof Element ? target.closest('[data-wsc-folder-header]') : null) // 就近取文件夹头行
-      const folderIdOf = (header) => (header === null ? '' : (header.getAttribute('data-wsc-folder-header') ?? '')) // 头行 → 文件夹 id
       tree.addEventListener('dragstart', (event) => { // 捕获阶段先于原生处理器
         const row = rowOf(event.target) // 起点行
         const id = idOf(row) // 起点工作区
@@ -1526,85 +1001,6 @@ window.__ModuleLoader__.load({
         if (id === '') return // 不是真实工作区
         hierarchyToggled.add(id) // 之后这一行的折叠态跟随原生
         hierarchyScheduler.request() // 等原生把 aria-expanded 改好后对齐一次
-      }, true)
-      // —— 会话拖进文件夹：只挂自己的 MIME，不干扰原生会话排序 ——
-      tree.addEventListener('dragstart', (event) => { // 捕获阶段
-        const sessionRow = sessionRowOf(event.target) // 起点会话行
-        if (sessionRow === null) return // 不是会话
-        const sessionId = sessionIdOf(sessionRow) // 会话 id
-        if (sessionId === '') return // 无 id 不处理
-        event.dataTransfer?.setData(FOLDER_SESSION_MIME, sessionId) // 写入自定义 MIME
-      }, true)
-      tree.addEventListener('dragover', (event) => { // 悬停到文件夹头/工作区头
-        if (!Array.from(event.dataTransfer?.types ?? []).includes(FOLDER_SESSION_MIME)) return // 不是会话拖动
-        const header = folderHeaderOf(event.target) // 文件夹头
-        const row = rowOf(event.target) // 工作区头（拖到这里 = 移出文件夹）
-        if (header === null && row === null) return // 其余位置交给原生排序
-        event.preventDefault() // 允许放下
-        event.stopPropagation() // 不让原生排序接手
-        if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move' // 光标语义
-        const target = header ?? row // 高亮目标
-        if (folderDragTarget !== target) { // 换目标
-          clearFolderHighlight() // 清旧高亮
-          folderDragTarget = target // 记录
-          target.style.outline = '2px dashed var(--dsw-alias-state-business-primary,#3975ea)' // 虚线提示
-          target.style.outlineOffset = '-2px' // 贴边
-        }
-      }, true)
-      tree.addEventListener('dragleave', (event) => { // 离开高亮目标
-        if (folderDragTarget === null || !(event.target instanceof Element)) return // 没高亮
-        if (event.target.closest('[data-wsc-folder-header],[data-row-key^="workspace:"]') !== folderDragTarget) return // 不是高亮元素
-        if (event.relatedTarget instanceof Node && folderDragTarget.contains(event.relatedTarget)) return // 行内移动
-        clearFolderHighlight() // 真正离开
-      }, true)
-      tree.addEventListener('drop', (event) => { // 放下会话
-        if (!Array.from(event.dataTransfer?.types ?? []).includes(FOLDER_SESSION_MIME)) return // 不是会话拖动
-        const sessionId = event.dataTransfer?.getData(FOLDER_SESSION_MIME) ?? '' // 会话 id
-        const header = folderHeaderOf(event.target) // 文件夹头
-        const row = rowOf(event.target) // 工作区头
-        clearFolderHighlight() // 清高亮
-        if (sessionId === '' || (header === null && row === null)) return // 无效放置
-        event.preventDefault() // 阻止原生处理
-        event.stopPropagation() // 阻止冒泡
-        const folderId = header === null ? null : folderIdOf(header) // 拖到工作区头 = 移出文件夹
-        if (header !== null && folderId === '') return // 头行标识异常
-        void assignSession(sessionId, folderId) // 写入归属
-      }, true)
-      // —— 文件夹头：点击折叠、✕ 删除、双击改名 ——
-      tree.addEventListener('click', (event) => { // 文件夹头交互
-        const header = folderHeaderOf(event.target) // 是否点在文件夹头
-        if (header === null) return // 不是
-        event.preventDefault() // 不触发导航
-        event.stopPropagation() // 不冒泡到原生
-        const folderId = folderIdOf(header) // 文件夹 id
-        if (folderId === '') return // 标识异常
-        const folder = folderMap[folderId] // 查文件夹（拿到所属工作区）
-        const deleting = event.target instanceof Element && event.target.closest('[data-wsc-folder-delete]') !== null // 点了删除
-        if (deleting) { void deleteFolder(folderId); return } // 删除文件夹（会话回到未分组）
-        const adding = event.target instanceof Element && event.target.closest('[data-wsc-folder-add]') !== null // 点了新建子文件夹
-        if (adding) { if (folder !== undefined) void createFolder(folder.workspaceId, folderId); return } // 在该文件夹下建子文件夹
-        if (folderCollapsed.has(folderId)) folderCollapsed.delete(folderId) // 展开
-        else folderCollapsed.add(folderId) // 折叠
-        hierarchyScheduler.flush() // 立即重绘
-      }, true)
-      tree.addEventListener('dblclick', (event) => { // 双击名字改名
-        if (!(event.target instanceof Element)) return // 来源异常
-        const nameEl = event.target.closest('[data-wsc-folder-name]') // 名字节点
-        if (nameEl === null) return // 不是名字
-        const header = folderHeaderOf(nameEl) // 所属头行
-        if (header === null) return // 结构异常
-        event.preventDefault() // 不选中文字
-        event.stopPropagation() // 不冒泡
-        beginFolderRename(folderIdOf(header)) // 进入改名
-      }, true)
-      tree.addEventListener('contextmenu', (event) => { // 右键文件夹头 → 在该文件夹下建子文件夹
-        const header = folderHeaderOf(event.target) // 是否点在文件夹头
-        if (header === null) return // 不是文件夹头，交给原生右键菜单
-        event.preventDefault() // 不弹原生菜单
-        event.stopPropagation() // 不冒泡
-        const folderId = folderIdOf(header) // 文件夹 id
-        const folder = folderMap[folderId] // 查文件夹
-        if (folder !== undefined) void createFolder(folder.workspaceId, folderId) // 在该文件夹下建子文件夹
       }, true)
     }
 
@@ -1864,7 +1260,6 @@ window.__ModuleLoader__.load({
       // —— 虚拟父子层级：拉映射 + 懒挂载（工作区树可能晚就绪或重建，用心跳兜底）——
       try {
         void refreshHierarchy() // 异步拉映射，失败不影响其它功能
-        void refreshFolders() // 异步拉文件夹与会话归属
         mountHierarchy() // 立即试一次
         const hierarchyTimer = setInterval(() => { mountHierarchy() }, 1000) // 1s 心跳：树重建或晚到时自动补挂（幂等，命中时只做一次身份比较）
         ctx.effect(() => () => { // 卸载清理
@@ -1875,8 +1270,6 @@ window.__ModuleLoader__.load({
           hierarchyBound = null // 复位
           hierarchyDragChild = null // 复位
           clearHierarchyHighlight() // 清掉可能残留的高亮
-          clearFolderHighlight() // 清掉会话拖放高亮
-          for (const el of document.querySelectorAll('[data-wsc-folder-header]')) el.remove() // 移除注入的文件夹头
           for (const el of document.querySelectorAll('[data-wsc-style]')) el.remove() // 移除注入样式
           hierarchyStyleReady = false // 复位样式标记
         }, 'dsh-workspace-change.hierarchy')
@@ -1884,22 +1277,6 @@ window.__ModuleLoader__.load({
         console.warn('[dsh-workspace-change] 层级模块初始化失败：', error) // 诊断日志
       }
       const onSnapshot = () => {
-        const list = ctx.sessions.list.getSnapshot() // 刷新会话活动时间表（提顶判定用，与解锁状态无关，始终保鲜）
-        sessionActivity.clear() // 清旧表
-        for (const [id, summary] of Object.entries(list?.byId ?? {})) { // 逐会话登记
-          if (summary !== undefined && Number.isFinite(summary.updatedAt)) sessionActivity.set(id, summary.updatedAt) // 只收有限时间戳，坏数据按缺失沉底
-        }
-        // 构建工作区活跃度表：workspaceId → 区内会话 max updatedAt（供真实子目录排序）
-        workspaceActivity.clear() // 清旧表
-        const wsSnapshot = ctx.workspaces.list.getSnapshot() // 工作区快照（含各工作区挂载的 sessionIds）
-        for (const item of (wsSnapshot?.items ?? [])) { // 逐工作区
-          let max = 0 // 区内最大活动时间
-          for (const sid of (item.sessionIds ?? [])) { // 遍历该工作区挂载的会话
-            const at = sessionActivity.get(sid) // 会话活动时间
-            if (Number.isFinite(at) && at > max) max = at // 取最大值
-          }
-          workspaceActivity.set(item.workspaceId, max) // 登记
-        }
         if (!inputArmed) return; // 未解锁（载入/浏览期）：静默跳过，列表不跳动，保证会话可选定
         attempts = 0; // 解锁期快照有新变化，重置重试计数
         schedule(ctx); // 调度一次顺序校验
@@ -1926,7 +1303,6 @@ window.__ModuleLoader__.load({
       // —— P5 右键菜单直入：工作区行"工作区设置"项 + overlay 对话框 ——
       ctx.slots.inject('contextMenu.icon', function* () { // 图标注册（keyed 槽，对齐原生菜单项图标）
         yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-settings' }, WorkspaceChangeIcon) // key → 齿轮（工作区设置）
-        yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-folder' }, WorkspaceChangeIcon) // key → 文件夹（新建文件夹）
       }, 'dsh-workspace-change.menu-icon')
       ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = workspace，形状见 ui-workspace 契约）
         id: 'workspace-change', // 贡献命名空间 id
@@ -1950,12 +1326,6 @@ window.__ModuleLoader__.load({
               run: () => { void setHierarchy(target.workspaceId, null) }, // 解除映射（子树整体回到原位）
             })
           }
-          actions.push({ // 动作：在该工作区下新建虚拟文件夹
-            id: 'create-folder', // 动作 id
-            label: '新建文件夹', // 菜单文案
-            icon: { key: 'workspace-change-folder', src: FOLDER_ICON_SRC }, // 文件夹图标（与工作区设置的齿轮区分开）
-            run: () => { void createFolder(target.workspaceId) }, // 建完直接进入改名
-          })
           return actions // 返回动作列表
         },
       }), 'dsh-workspace-change.context-menu')
@@ -1975,6 +1345,6 @@ window.__ModuleLoader__.load({
       // 菜单贡献与 overlay 条目的注销由各自的 ctx.effect / slots.inject 生命周期托管
     }
 
-    return { apply, inject, __algo: { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler, normalizeFolders, normalizeSessionFolders, folderLayout } }; // 交还模块契约；__algo 仅供离线算法检查
+    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler } }; // 交还模块契约；__algo 仅供离线算法检查
   },
 });

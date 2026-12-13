@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'; // 读取被测插件源码
 globalThis.window = { __ModuleLoader__: { load: (mod) => { globalThis.__plugin = mod; } } }; // 伪造 DSH 模块加载器
 await import('../client.js'); // 执行插件脚本，触发 load 回调
 const entry = globalThis.__plugin.factory(() => ({})); // 调用 factory 取回模块导出（含算法钩子）
-const { targetOrder, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, hierarchyRows, hiddenByCollapse } = entry.__algo; // 取出待测纯函数
+const { targetOrder, rollupActivity, pathHierarchy, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, hierarchyRows, hiddenByCollapse } = entry.__algo; // 取出待测纯函数（含路径层级 pathHierarchy）
 
 /**
  * 按 DOM insertBefore 语义重排数组（模拟宿主工作区顺序写入）
@@ -141,6 +141,77 @@ check(recentSessions(allSessions, ['s6']).map((row) => row.id), ['s7', 's5', 's3
 check(recentSessions(allSessions, ['s6'], 3).length, 3, 'limit 参数截断生效');
 check(recentSessions({ ids: ['b'], byId: { b: { updatedAt: 1, blank: true } } }, []), [], '空白会话排除');
 check(recentSessions(undefined, []), [], '快照缺失返回空');
+
+// —— 用例 11（子树上卷）：父目录自身旧且无会话，但子目录有新会话 → 父升到最前 ——
+const treeItems = [ // parent 最旧无会话；child 是它的虚拟子级，挂着今天活跃的会话；other 中等
+  { workspaceId: 'parent', createdAt: '2026-01-01T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'child', createdAt: '2026-02-01T00:00:00Z', sessionIds: ['hot'] },
+  { workspaceId: 'other', createdAt: '2026-03-01T00:00:00Z', sessionIds: [] },
+];
+const treeHierarchy = { child: 'parent' }; // child 的虚拟父是 parent
+const treeSessions = { byId: { hot: { updatedAt: Date.parse('2026-12-13T09:00:00Z') } } };
+check(targetOrder(treeItems, treeSessions, treeHierarchy), ['parent', 'child', 'other'], '父目录随子目录活跃度升顶');
+
+// —— 用例 12（多层上卷）：孙辈活跃 → 子与父都升上来 ——
+const deepItems = [ // root 最旧无会话；mid 是子；leaf 是孙且挂新会话；sibling 中等
+  { workspaceId: 'root', createdAt: '2026-01-01T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'mid', createdAt: '2026-02-01T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'leaf', createdAt: '2026-03-01T00:00:00Z', sessionIds: ['hot2'] },
+  { workspaceId: 'sibling', createdAt: '2026-04-01T00:00:00Z', sessionIds: [] },
+];
+const deepHierarchy = { mid: 'root', leaf: 'mid' }; // 两层链：leaf → mid → root
+const deepSessions = { byId: { hot2: { updatedAt: Date.parse('2026-12-13T10:00:00Z') } } };
+check(targetOrder(deepItems, deepSessions, deepHierarchy), ['root', 'mid', 'leaf', 'sibling'], '多层：孙辈活跃度上卷到子与父');
+
+// —— 用例 13（兄弟取最大）：父的两个子，取更活跃那个贡献 ——
+const sibItems = [
+  { workspaceId: 'p', createdAt: '2026-01-01T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'c1', createdAt: '2026-02-01T00:00:00Z', sessionIds: ['warm'] },
+  { workspaceId: 'c2', createdAt: '2026-02-01T00:00:00Z', sessionIds: ['hot3'] },
+];
+const sibHierarchy = { c1: 'p', c2: 'p' }; // 两个子同属 p
+const sibSessions = { byId: {
+  warm: { updatedAt: Date.parse('2026-12-01T00:00:00Z') }, // 较旧
+  hot3: { updatedAt: Date.parse('2026-12-13T11:00:00Z') }, // 最新
+} };
+const sibOrder = targetOrder(sibItems, sibSessions, sibHierarchy); // 上卷后 p 应含 hot3 的活跃度
+check(sibOrder[0], 'p', '兄弟：父取最活跃子目录的活跃度升顶');
+
+// —— 用例 14（成环保护）：层级成环不死循环，且不崩溃、返回全部 id ——
+const cycleItems = [
+  { workspaceId: 'a', createdAt: '2026-01-01T00:00:00Z', sessionIds: ['s'] },
+  { workspaceId: 'b', createdAt: '2026-02-01T00:00:00Z', sessionIds: [] },
+];
+const cycleHierarchy = { a: 'b', b: 'a' }; // a↔b 成环
+const cycleSessions = { byId: { s: { updatedAt: Date.parse('2026-12-13T09:00:00Z') } } };
+const cycleOrder = targetOrder(cycleItems, cycleSessions, cycleHierarchy); // 应正常返回
+check([...cycleOrder].sort(), ['a', 'b'], '成环层级不死循环、不丢节点');
+
+// —— 用例 15（向后兼容）：不传 hierarchy 时与原行为一致 ——
+check(targetOrder(mixed, liveSessions), ['a', 'b', 'd'], '不传层级时退化为原活跃度排序');
+
+// —— 用例 16（路径父子）：按磁盘路径推导直接父子，隔级不误连 ——
+const pathItems = [ // 模拟真实的 D:\Programs 结构（dws 是 agent-skill 的直接子，D:\Programs 未注册）
+  { workspaceId: 'agent', path: 'D:\\Programs\\agent-skill', createdAt: '2026-12-06T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'dws', path: 'D:\\Programs\\agent-skill\\dsh-workspace-change', createdAt: '2026-12-01T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'local-llm', path: 'D:\\Programs\\agent-skill\\local-llm', createdAt: '2026-12-02T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'work-profile', path: 'D:\\Programs\\work-profile', createdAt: '2026-12-03T00:00:00Z', sessionIds: [] },
+];
+const derived = pathHierarchy(pathItems); // 期望 dws→agent、local-llm→agent；agent 无父（D:\Programs 未注册）
+check(derived.dws, 'agent', '路径父子：dsh-workspace-change 的父 = agent-skill');
+check(derived['local-llm'], 'agent', '路径父子：local-llm 的父 = agent-skill');
+check(derived.agent, undefined, '隔级不误连：agent-skill 的父不存在（D:\\Programs 未注册）');
+check(derived['work-profile'], undefined, '顶层工作区无父');
+
+// —— 用例 17（核心回归）：子目录活跃 → 父目录升到同级最顶 ——
+const hotChildSessions = { byId: { hot: { updatedAt: Date.parse('2026-12-13T09:00:00Z') } } };
+const hotItems = pathItems.map((it) => it.workspaceId === 'dws' ? { ...it, sessionIds: ['hot'] } : it); // 只让子 dws 有活跃会话
+const hotOrder = targetOrder(hotItems, hotChildSessions, pathHierarchy(hotItems)); // 走完整的路径推导 + 上卷
+check(hotOrder[0], 'agent', '父随子升顶：子 dws 活跃 → 父 agent-skill 排最前');
+check(hotOrder.indexOf('agent') < hotOrder.indexOf('work-profile'), true, '父升到其它顶层工作区之前');
+
+// —— 用例 18（兄弟互不串）：子的活跃不误抬到同级另一个顶层工作区 ——
+check(targetOrder(hotItems, hotChildSessions, {})[0], 'dws', '不传层级时只有子自己升顶（对照：父不动）');
 
 // 层级渲染的纯函数用例已集中到 test/hierarchy.check.mjs（深度/折叠/顺序/调度器）
 

@@ -25,7 +25,7 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 
 ### 自动排序（活跃度驱动）
 
-- **工作区排序**：按"活跃度"倒序——排序键 = `max(工作区创建时间, 区内最新会话活动时间)`。最新创建或最新会话活动的工作区自动排最上面（"工作区旧但会话新"同样置顶）
+- **工作区排序**：按"活跃度"倒序——排序键 = `max(工作区创建时间, 区内最新会话活动时间)`，并且**按磁盘路径推导的父目录会累加所有子目录工作区的活跃度**（子目录里聊得热闹，父目录随之升顶；如 `D:\Programs\agent-skill\dsh-workspace-change` 活跃会带动 `agent-skill`）。最新创建或最新会话活动的工作区自动排最上面（"工作区旧但会话新"同样置顶）
 - **组内会话排序**：每个工作区内的会话按最后活动时间倒序，最新活动的会话排本组最上面；视图切到"手动"模式同样被纠正回时间序
 - **输入驱动，不打扰**：载入/打开会话期间列表静默不动（保证能稳定选定会话）；用户开始在输入框打字后才解锁上升，30 秒无输入重新锁定
 - 两个开关独立（`sortWorkspaces` / `sortSessions`，默认均开启）
@@ -54,15 +54,6 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 - 纯显示层级：**磁盘路径、会话归属全部不变**，解除映射即恢复平铺
 - 仅原生"工作区"视图生效；"文件夹浏览"模式暂不支持
 - 拖放建立层级时接管了原生"工作区拖动排序"这一手势，会话拖动排序不受影响
-
-### 虚拟文件夹
-
-- 右键工作区行 → **新建文件夹**：直接进入改名（Enter 保存、Esc 取消，之后双击名字也能改）
-- 把会话行**拖到文件夹头**上即归入该文件夹；拖回**工作区头**即移出
-- **嵌套文件夹**：右键文件夹头（或悬停点 **＋**）在该文件夹下建子文件夹，最多 5 层；子文件夹按层级缩进，跟随父文件夹折叠
-- 点文件夹头折叠/展开其中的会话（连同子文件夹一起收起）；悬停文件夹头右侧 **✕** 删除文件夹（只解散分组，**不会删除任何会话**，子文件夹提升为顶层）
-- 新建的文件夹头与 DSH 原生工作区行同款外观：同高、同配色、同圆角、同字号；平时显示文件夹图标，鼠标悬停切成展开三角（原生同款交互）；新建/删除按钮也在悬停时出现
-- 点父行折叠/展开工作区时，新建的文件夹会跟着一起收起/展开
 
 ## 安装
 
@@ -100,8 +91,8 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 
 | 文件 | 职责 |
 |------|------|
-| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models,hierarchy,folders}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型、层级校验（自引用/成环/5 层深度）、文件夹校验与归属 |
-| `client.js` | 客户端半：活跃度排序（G1/G2，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、虚拟父子层级（缩进、CSS order 排序、跟随原生 `aria-expanded` 折叠、自定义 MIME 拖放）、虚拟文件夹（文件夹头、会话归组、折叠/改名/删除） |
+| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models,hierarchy}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型、层级校验（自引用/成环/5 层深度） |
+| `client.js` | 客户端半：活跃度排序（G1/G2，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、虚拟父子层级（缩进、CSS order 排序、跟随原生 `aria-expanded` 折叠、自定义 MIME 拖放） |
 | `cordis.patch.yml` | bundle patch（profile 插件树插入） |
 | `test/` | 离线检查（排序、宿主半、层级映射/顺序/调度器、包元数据；另有需要 jsdom 的可选 DOM 冒烟） |
 
@@ -115,7 +106,6 @@ node test/package.check.mjs     # 包元数据：无 BOM / JSON 可解析 / 版�
 node test/sort.check.mjs        # 排序算法（无依赖）
 node test/host.check.mjs        # 宿主半纯函数（无依赖）
 node test/hierarchy.check.mjs   # 层级映射、显示顺序、帧调度器（无依赖）
-node test/folders.check.mjs     # 文件夹清洗、会话归组顺序、折叠隐藏（无依赖）
 WSC_JSDOM=<jsdom 目录> node test/hierarchy.dom.mjs   # 可选 DOM 冒烟（需要 jsdom）
 ```
 
