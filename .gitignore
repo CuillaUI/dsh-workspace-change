@@ -7,5 +7,8 @@ node_modules/
 Thumbs.db
 *.swp
 
+# 一次性补丁/临时脚本（用完即清，误留不进版本库）
+.tmp_*
+
 # 本地环境覆盖（如有）
 .env
