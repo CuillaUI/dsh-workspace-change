@@ -9,6 +9,8 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-13 11:49(北京时间) 发布 v1.1.32：发布前检查说明文档——修正 CHANGELOG frontmatter 错位（原本被顶到第 8 行且重复一段，归位到顶部并删重复段）；README(.en)/RELEASE/package.json/VERSION/投稿 yml 逐项核对与代码一致；node --check + 4 项离线测试 + npm pack 全绿；发布前三处目录（agent-skill 源 / profile desktop 安装副本 / G:\SYSTEM\skill 备份）全部同步至 1.1.32、17 个根文件哈希一致；npm publish 成功（registry latest=1.1.32、tarball HTTP 200、integrity sha512-Unjizj7…）；GitHub main 推送至 aae8224；dsh-plugin topic 已打、awesome fork 投稿文件已刷新（上游 PR #21910 早已 MERGED）。用户反馈发布脚本 push 后误报重试失败，实际已推送成功，已用 gh api 核实 HEAD 一致
+
 2026-12-13 11:25(北京时间) 活跃度上卷改为按磁盘路径自动推导父子（不再依赖手动拖放的 hierarchy 映射）：新增 pathHierarchy(items)，按工作区 path 找直接父目录且该父已注册，建立"子 id→父 id"；targetOrder 的两个调用点（tick 纠序 / inOrderResolved 收敛判定）改传 pathHierarchy(items)。解决"子目录(dsh-workspace-change)活跃但父目录(agent-skill)不上升"——此前插件只认手动 hierarchy，磁盘嵌套不认；现按路径自动认。真实数据验证：agent-skill 从原生 index 9 升到 1。sort 测试新增 7 项（路径父子/隔级不连/顶层无父/父随子升顶/兄弟对照）全套通过；版本 1.1.31 → 1.1.32
 2026-12-13 10:57(北京时间) 工作区活跃度排序支持虚拟层级上卷：新增 rollupActivity，让父目录活跃度 = max(自身, 所有后代工作区的活跃度)，改变 targetOrder 并传入 hierarchyMap——子目录里聊得热闹时父目录随之升顶（此前父目录只算自己直属会话，永远不动）；tick 与 inOrderResolved 两个调用点同步传层级，保证纠序与收敛判定同规则；__algo 导出 rollupActivity，sort.check.mjs 新增 5 项用例（父随子升顶/多层孙辈上卷/兄弟取最大/成环保护/无层级兼容），全套通过；版本 1.1.30 → 1.1.31
 2026-12-13 10:52(北京时间) 对抗审查修复 3 项：client.js 删除残留死代码 sessionActivity/workspaceActivity 两个空 Map（声明处全文件无引用）；HANDOFF.md 修正旧文件夹数据的失实描述（实际是 normalizeStore 丢弃 + persist 整体覆盖，下次保存即永久清除，非"原样保留为孤儿"）；test/hierarchy.dom.mjs 修复 jsdom 加载路径脆弱（兼容 WSC_JSDOM 指向包目录或 node_modules 父目录，按包名解析替代 require('.')）且显式指定却加载失败改为非零退出（杜绝静默假绿）。全套离线检查 + jsdom 真实 DOM 冒烟 25 项通过；版本 1.1.29 → 1.1.30
