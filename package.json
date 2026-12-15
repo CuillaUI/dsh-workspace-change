@@ -1,7 +1,7 @@
 {
   "name": "dsh-workspace-change",
-  "version": "1.1.34",
-  "description": "DSH 插件：工作区按活跃度自动倒序、组内会话按活动时间置顶，提供统一工作区设置中心，支持把工作区拖成虚拟父子层级（只改显示，不动磁盘路径）",
+  "version": "1.1.37",
+  "description": "DSH 插件：工作区按活跃度自动倒序（子目录活跃度上卷到父目录），提供统一工作区设置中心与每工作区默认设置",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/CuillaUI/dsh-workspace-change.git"

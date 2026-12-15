@@ -1,8 +1,8 @@
 ---
 display_name: DSH Workspace Change
 display_name_en: DSH Workspace Change
-description_zh: DSH 工作区插件：按活跃度自动排序工作区与会话，支持每工作区默认设置与右键设置入口。
-description_en: Sorts DSH workspaces and sessions by activity, with per-workspace defaults and a right-click settings shortcut.
+description_zh: DSH 工作区插件：按活跃度自动排序工作区（子目录活跃度上卷），支持每工作区默认设置与右键设置入口。
+description_en: Sorts DSH workspaces by activity with child activity rolled up, plus per-workspace defaults and a right-click settings shortcut.
 author: CuillaUI
 homepage: cuillaui.github.io
 ---
@@ -23,12 +23,12 @@ Community plugin, not an official DeepSeek AI product.
 
 ## Features
 
-### Automatic sorting (activity-driven)
+### Automatic workspace sorting (activity-driven)
 
 - **Workspace order**: descending by "activity" — sort key = `max(workspace creation time, latest session activity in the workspace)`, and a **parent derived from the on-disk path inherits the activity of all its child workspaces** (a busy child lifts its parent; e.g. activity in `D:\Programs\agent-skill\dsh-workspace-change` lifts `agent-skill`). The most recently created or most recently active workspace rises to the top (an old workspace with a fresh session also goes to the top).
-- **In-group session order**: sessions inside each workspace are sorted by last activity, newest first; switching the view to "manual" mode is corrected back to time order as well.
-- **Input-driven, non-intrusive**: the list stays still while loading or opening a session (so you can reliably pick one); rising unlocks only after you start typing, and re-locks after 30 seconds of no input.
-- Two independent switches (`sortWorkspaces` / `sortSessions`, both on by default).
+- **Blank placeholders are not activity**: a blank placeholder session created by DSH does not count toward workspace activity.
+- **Input-driven, non-intrusive**: the list stays still while loading or opening a session (so you can reliably pick one); rising unlocks after typing or real session activity, and re-locks after 30 seconds of no input.
+- In-group session order and workspace-tree nesting use DSH 0.3.0-rc.2 native capabilities (view options: groupBy=workspace-tree, orderBy=updated).
 
 ### Per-workspace session defaults
 
@@ -46,15 +46,6 @@ Community plugin, not an official DeepSeek AI product.
 
 - A "**Recent conversations**" module is embedded at the top of the workspace block: a global view of the five most recent conversations (across workspaces, by last activity). Each row shows only the first 10 characters of the title; click to open the session directly. A "collapse" button on the title row folds the list; it scrolls naturally with the sidebar.
 - Read-only shortcut area: it does not change conversations' directory ownership or workspace grouping.
-
-### Workspace hierarchy
-
-- Drag one workspace row **onto** another and it becomes its child (up to 5 levels): the child row is indented to its depth and **moves directly below its parent**.
-- **Collapse follows DSH natively**: collapsing a parent row (click it) also collapses its virtual children; expanding brings them back.
-- Right-click a child workspace → "**Move out of parent**" to detach it; the whole subtree returns to its original place.
-- Display-only: **paths on disk and session ownership never change**; detaching restores the flat list.
-- Only the native "Workspaces" view; the folder-browsing view is not supported.
-- Dragging a workspace row now builds a hierarchy instead of reordering workspaces; session drag reordering is unaffected.
 
 ## Installation
 
@@ -83,19 +74,19 @@ After installing, restart DSH (fully exit and reopen the Desktop app) and hard-r
 Plugin settings are stored in the localStorage key `dsh-workspace-change:config:v1`:
 
 ```json
-{ "sortWorkspaces": true, "sortSessions": true }
+{ "sortWorkspaces": true }
 ```
 
-Turning a switch off restores that dimension's native manual sorting. Per-workspace session settings are stored in `$DSH_HOME/storages/workspace-change/settings.json`.
+Turning `sortWorkspaces` off restores native manual workspace ordering. Per-workspace session settings are stored in `$DSH_HOME/storages/workspace-change/settings.json`.
 
 ## Architecture
 
 | File | Role |
 |------|------|
-| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models,hierarchy}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), switching already-open sessions to the new model after save, hierarchy validation (self-reference / cycle / 5-level depth) |
-| `client.js` | Client half: activity sorting (G1/G2, input-driven), `settings.section` settings page, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialog, virtual workspace hierarchy (indent, CSS-order placement, collapse following the native `aria-expanded`, drag-to-nest with a custom MIME) |
+| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), switching already-open sessions to the new model after save |
+| `client.js` | Client half: workspace activity sorting (with on-disk path activity rollup, input-driven), `settings.section` settings page, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialog, recent-conversations module |
 | `cordis.patch.yml` | Bundle patch (inserted into the profile plugin tree) |
-| `test/` | Offline checks (sorting, host-half, hierarchy mapping/order/scheduler, package metadata; optional jsdom DOM smoke) |
+| `test/` | Offline checks (sorting, host-half, package metadata) |
 
 Design principle: only public service commands and slot contracts (`ctx.workspaces`, `ctx.sessions`, `ctx.slots`, `ctx.contextMenus`, `ctx.llm.listModels`, `agentPresets`, `permissionPresets`), all services accessed defensively; the session log stays authoritative, and the plugin only writes standard events.
 
@@ -106,8 +97,6 @@ node --check client.js && node --check index.js
 node test/package.check.mjs      # package metadata: no BOM, valid JSON, version/files consistency
 node test/sort.check.mjs         # sorting algorithm (no dependencies)
 node test/host.check.mjs         # host-half pure functions (no dependencies)
-node test/hierarchy.check.mjs    # hierarchy mapping, display order, frame scheduler (no dependencies)
-WSC_JSDOM=<dir>/node_modules/jsdom node test/hierarchy.dom.mjs   # optional DOM smoke (needs jsdom)
 ```
 
 ## License

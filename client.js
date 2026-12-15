@@ -1,11 +1,12 @@
 /**
  * DSH 工作区统一设置插件 · 客户端入口
- * 职责一（G1）：工作区按"活跃度"自动倒序——排序键 = max(自身创建时间, 区内最新会话活动时间)，
- *   "工作区旧但会话新"同样升到最上面；触发时机：载入/打开会话期间静默，
- *   用户开始打字（keydown）解锁，30 秒无输入重新锁定
- * 职责二（G2）：工作区内会话按 updatedAt 倒序（手动模式下同样强制时间序，insertSessionBefore 持久化）
+ * 职责一：工作区按"活跃度"自动倒序——排序键 = max(自身创建时间, 区内最新真实会话活动时间)，
+ *   按磁盘路径把子目录活跃度上卷到父目录；空白占位会话不计；载入/打开会话期间静默，
+ *   用户开始打字（keydown）或会话出现新活动时解锁，30 秒无输入重新锁定
+ * 职责二：最近对话模块（内嵌工作区区块顶部的全局最新 5 条）
  * 职责三（P4/P5）：设置中心——settings.section 设置页 + 右键菜单直入（contextMenus 贡献 +
  *   contextMenu.icon 图标 + shell.overlay 自绘对话框），每工作区会话默认设置（preset/权限/模型+力度）
+ * 注：组内会话排序与工作区树形层级由 DSH 0.3.0-rc.2 原生视图提供，插件不再重复实现
  * 加载形态：DSH 客户端模块（window.__ModuleLoader__），模块契约 = { apply, inject }
  */
 window.__ModuleLoader__.load({
@@ -31,15 +32,15 @@ window.__ModuleLoader__.load({
     const MAX_ATTEMPTS = 5; // 连续未收敛的最大重试轮次，防止病态数据无限循环
 
     /**
-     * 读取插件配置；缺失或损坏时回退默认值（排序默认开启）
-     * @returns {{sortWorkspaces: boolean, sortSessions: boolean}} 归一化后的插件配置
+     * 读取插件配置；缺失或损坏时回退默认值（工作区自动排序默认开启）
+     * @returns {{sortWorkspaces: boolean}} 归一化后的插件配置
      */
     function readConfig() {
       try {
         const raw = localStorage.getItem(CONFIG_KEY); // 读取原始配置串
-        return { sortWorkspaces: true, sortSessions: true, ...(raw ? JSON.parse(raw) : {}) } // 与默认值合并，解析失败走 catch
+        return { sortWorkspaces: true, ...(raw ? JSON.parse(raw) : {}) } // 与默认值合并，解析失败走 catch
       } catch {
-        return { sortWorkspaces: true, sortSessions: true }; // 配置损坏时按默认配置运行，绝不因配置问题中断插件
+        return { sortWorkspaces: true }; // 配置损坏时按默认配置运行，绝不因配置问题中断插件
       }
     }
 
@@ -96,7 +97,7 @@ window.__ModuleLoader__.load({
      * 同活跃度保持当前相对顺序（稳定排序）
      * @param {readonly Array<{workspaceId: string, createdAt: string, sessionIds?: readonly string[]}>} items 当前工作区快照行
      * @param {{byId?: Record<string, {updatedAt: number}>}|undefined} sessions 会话列表快照（byId 含每会话最后活动时间）
-     * @param {Record<string, string>} hierarchy 虚拟层级映射（子 id → 父 id），用于把子目录活跃度上卷到父目录
+     * @param {Record<string, string>} hierarchy 磁盘路径父子映射（子 id → 父 id），用于把子目录活跃度上卷到父目录
      * @returns {string[]} 目标 workspaceId 序列
      */
     function targetOrder(items, sessions, hierarchy = {}) {
@@ -105,6 +106,7 @@ window.__ModuleLoader__.load({
         let rank = Date.parse(item.createdAt); // 基准活跃度 = 自身创建时间（无会话时的兜底）
         for (const id of item.sessionIds ?? []) { // 遍历该工作区挂载的会话
           const summary = sessions?.byId?.[id]; // 取会话摘要
+          if (summary?.blank === true) continue; // 新建空白占位会话不算活跃（rc.2 点开新会话即创建，时间晚但无真实对话）
           if (summary !== undefined && Number.isFinite(summary.updatedAt)) {
             rank = Math.max(rank, summary.updatedAt); // 区内有更新的会话则抬升该区活跃度
           }
@@ -128,33 +130,6 @@ window.__ModuleLoader__.load({
     async function applyOrder(workspaces, order) {
       for (let i = order.length - 1; i >= 1; i -= 1) { // 从倒数第一位有效位逆序遍历到第二位
         await workspaces.insertBefore(order[i], order[i + 1]); // 移到后继之前；末位无后继则追加到列表尾部
-      }
-    }
-
-    /**
-     * 计算工作区内会话的目标顺序：按 updatedAt 倒序（最新活动在前）
-     * 无摘要的会话按 -Infinity 兜底沉底，保持当前相对顺序（稳定排序）
-     * @param {readonly string[]} sessionIds 工作区挂载的会话 id 序列
-     * @param {{byId?: Record<string, {updatedAt: number}>}|undefined} sessions 会话列表快照
-     * @returns {string[]} 目标会话 id 序列
-     */
-    function sessionTargetOrder(sessionIds, sessions) {
-      return sessionIds
-        .map((id, index) => ({ id, rank: sessions?.byId?.[id]?.updatedAt ?? -Infinity, index })) // 抽出排序键与原始位次
-        .sort((a, b) => (b.rank - a.rank) || (a.index - b.index)) // 活动时间降序；同分按原位次保持稳定
-        .map((entry) => entry.id); // 只输出 id 序列
-    }
-
-    /**
-     * 把工作区内会话顺序纠正为目标顺序（逆序归位法，同工作区排序）
-     * @param {{insertSessionBefore: (workspaceId: string, sessionId: string, before?: string) => Promise<unknown>}} workspaces 工作区服务
-     * @param {string} workspaceId 目标工作区
-     * @param {readonly string[]} order 目标会话 id 序列
-     * @returns {Promise<void>} 全部移动完成后 resolve
-     */
-    async function applySessionOrder(workspaces, workspaceId, order) {
-      for (let i = order.length - 1; i >= 1; i -= 1) { // 从倒数第一位有效位逆序遍历到第二位
-        await workspaces.insertSessionBefore(workspaceId, order[i], order[i + 1]); // 移到后继之前；末位无后继则追加到组内尾部
       }
     }
 
@@ -186,6 +161,7 @@ window.__ModuleLoader__.load({
       const byId = snapshot?.byId ?? {} // 会话摘要表
       let max = 0 // 从 0 起
       for (const summary of Object.values(byId)) { // 遍历所有会话摘要
+        if (summary?.blank === true) continue // 空白占位会话不算会话活动（rc.2 新建即有时间戳）
         const at = summary?.updatedAt // 该会话最后活动时间
         if (typeof at === 'number' && Number.isFinite(at) && at > max) max = at // 取最大
       }
@@ -199,53 +175,30 @@ window.__ModuleLoader__.load({
      */
     async function tick(ctx) {
       if (running) return; // 已有纠正在执行，跳过本轮（执行完会再校验）
-      const config = readConfig(); // 一次读取两个开关
+      const config = readConfig(); // 读取工作区自动排序开关
       const snapshot = ctx.workspaces.list.getSnapshot(); // 读取当前工作区快照
       const items = (snapshot && snapshot.items) || []; // 快照缺容错为空数组
-      if (items.length < 2 && !config.sortSessions) return; // 无需干预时零开销退出
+      if (!config.sortWorkspaces || items.length < 2) return; // 未开启或不足两个工作区：零开销退出
       const sessions = ctx.sessions.list.getSnapshot(); // 会话列表快照（含各会话 updatedAt）
       let changed = false; // 本轮是否有过写操作（决定是否再调度）
 
-      /* —— G1：工作区按活跃度倒序 —— */
-      if (config.sortWorkspaces && items.length >= 2) {
-        const target = targetOrder(items, sessions, pathHierarchy(items)); // 目标序列（含磁盘路径子树活跃度上卷）
-        const current = items.map((item) => item.workspaceId); // 提取当前实际顺序
-        const inOrder = target.every((id, i) => id === current[i]); // 逐位比对判断是否已收敛
-        if (!inOrder && attempts < MAX_ATTEMPTS) {
-          running = true; // 置重入守卫
-          try {
-            await applyOrder(ctx.workspaces, target); // 执行逆序归位移动
-            changed = true // 记本轮有写操作
-          } catch (error) {
-            console.warn('[dsh-workspace-change] 工作区排序纠正失败：', error); // 只告警不抛出，绝不打断宿主
-          } finally {
-            running = false; // 释放重入守卫
-          }
+      /* —— 工作区按活跃度倒序（含磁盘目录活跃度上卷）—— */
+      const target = targetOrder(items, sessions, pathHierarchy(items)); // 目标序列（含磁盘路径子树活跃度上卷）
+      const current = items.map((item) => item.workspaceId); // 提取当前实际顺序
+      const inOrder = target.every((id, i) => id === current[i]); // 逐位比对判断是否已收敛
+      if (!inOrder && attempts < MAX_ATTEMPTS) {
+        running = true; // 置重入守卫
+        try {
+          await applyOrder(ctx.workspaces, target); // 执行逆序归位移动
+          changed = true // 记本轮有写操作
+        } catch (error) {
+          console.warn('[dsh-workspace-change] 工作区排序纠正失败：', error); // 只告警不抛出，绝不打断宿主
+        } finally {
+          running = false; // 释放重入守卫
         }
       }
 
-      /* —— G2：组内会话按活动时间倒序（手动模式下也强制时间序）—— */
-      if (config.sortSessions) {
-        for (const item of items) { // 逐工作区处理
-          const ids = item.sessionIds ?? []; // 该工作区挂载的会话
-          if (ids.length < 2) continue; // 不足两个会话零开销
-          const target = sessionTargetOrder(ids, sessions); // 目标序：updatedAt 降序
-          const current = [...ids]; // 当前实际顺序（拷贝防改源）
-          const inOrder = target.every((id, i) => id === current[i]); // 逐位比对
-          if (inOrder) continue // 已收敛跳过
-          running = true; // 置重入守卫
-          try {
-            await applySessionOrder(ctx.workspaces, item.workspaceId, target); // 组内逆序归位
-            changed = true // 记本轮有写操作
-          } catch (error) {
-            console.warn('[dsh-workspace-change] 会话排序纠正失败（工作区 ', item.workspaceId, '）：', error); // 只告警
-          } finally {
-            running = false; // 释放重入守卫
-          }
-        }
-      }
-
-      if (inOrderResolved(items, sessions, config)) { // 全部收敛判定
+      if (inOrderResolved(items, sessions)) { // 工作区序收敛判定
         attempts = 0; // 已收敛，重置重试计数
         return; // 零写操作退出
       }
@@ -255,27 +208,16 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 全部收敛判定（工作区序 + 各组会话序均符合目标）
-     * @param {readonly unknown[]} items 工作区快照行
+     * 工作区顺序收敛判定（目标序与当前序逐位比较）
+     * @param {readonly {workspaceId: string, path?: string, createdAt: string, sessionIds?: readonly string[]}[]} items 工作区快照行
      * @param {unknown} sessions 会话快照
-     * @param {{sortWorkspaces: boolean, sortSessions: boolean}} config 插件配置
-     * @returns {boolean} 全部收敛为 true
+     * @returns {boolean} 已收敛为 true
      */
-    function inOrderResolved(items, sessions, config) {
-      if (config.sortWorkspaces && items.length >= 2) { // 工作区维度
-        const target = targetOrder(items, sessions, pathHierarchy(items)) // 目标序（含磁盘路径子树上卷）
-        const current = items.map((item) => item.workspaceId) // 当前序
-        if (!target.every((id, i) => id === current[i])) return false // 工作区未收敛
-      }
-      if (config.sortSessions) { // 会话维度
-        for (const item of items) { // 逐工作区
-          const ids = item.sessionIds ?? [] // 挂载会话
-          if (ids.length < 2) continue // 不足跳过
-          const target = sessionTargetOrder(ids, sessions) // 目标序
-          if (!target.every((id, i) => id === [...ids][i])) return false // 该组未收敛
-        }
-      }
-      return true // 全部收敛
+    function inOrderResolved(items, sessions) {
+      if (items.length < 2) return true // 不足两个工作区无需排序
+      const target = targetOrder(items, sessions, pathHierarchy(items)) // 目标序（含磁盘路径子树上卷）
+      const current = items.map((item) => item.workspaceId) // 当前序
+      return target.every((id, i) => id === current[i]) // 逐位一致才算收敛
     }
 
     /**
@@ -403,127 +345,6 @@ window.__ModuleLoader__.load({
       if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前` // 一小时内
       if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前` // 一天内
       return `${Math.floor(diff / 86_400_000)} 天前` // 更久
-    }
-
-    /** 每层缩进像素（与原生工作区树一致：原生按 depth * 12px 缩进） */
-    const HIERARCHY_INDENT_PX = 12
-
-    /**
-     * 清洗层级映射：只保留「字符串 → 字符串」且非自引用的条目
-     * @param {unknown} raw 原始映射
-     * @returns {Record<string, string>} 干净映射
-     */
-    function normalizeHierarchy(raw) {
-      const clean = {} // 结果
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return clean // 非对象直接空
-      for (const [childId, parentId] of Object.entries(raw)) { // 逐条清洗
-        if (typeof parentId !== 'string' || childId === '' || parentId === '' || childId === parentId) continue // 丢弃脏数据
-        clean[childId] = parentId // 保留有效条目
-      }
-      return clean // 返回
-    }
-
-    /**
-     * 计算每个在场的虚拟深度（根 = 1；父不在场时按根算）
-     * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
-     * @param {readonly string[]} ids 当前渲染的工作区 id
-     * @returns {Map<string, number>} id → 深度
-     */
-    function hierarchyDepths(hierarchy, ids) {
-      const present = new Set(ids) // 在场的 id
-      const depths = new Map() // 结果表
-      for (const id of ids) { // 逐个节点
-        let depth = 1 // 根算第 1 层
-        let cursor = hierarchy[id] // 向上游标
-        const seen = new Set([id]) // 防御脏数据成环
-        while (cursor !== undefined && present.has(cursor) && !seen.has(cursor)) { // 父在场才继续上走
-          seen.add(cursor) // 记录已访问
-          depth += 1 // 层数递增
-          cursor = hierarchy[cursor] // 上移到父
-        }
-        depths.set(id, depth) // 写入深度
-      }
-      return depths // 返回
-    }
-
-    /**
-     * 计算被折叠节点隐藏的所有后代 id
-     * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
-     * @param {Set<string>} collapsed 已折叠的节点集合
-     * @returns {Set<string>} 应隐藏的工作区 id 集合
-     */
-    function hiddenByCollapse(hierarchy, collapsed) {
-      const hidden = new Set() // 结果集合
-      for (const childId of Object.keys(hierarchy)) { // 每个有父的节点
-        let cursor = hierarchy[childId] // 从其父开始向上
-        const seen = new Set([childId]) // 防环
-        while (cursor !== undefined && !seen.has(cursor)) { // 沿父链上走
-          if (collapsed.has(cursor)) { hidden.add(childId); break } // 祖先被折叠 → 隐藏
-          seen.add(cursor) // 记录
-          cursor = hierarchy[cursor] // 上移
-        }
-      }
-      return hidden // 返回
-    }
-
-    /**
-     * 按虚拟父子关系排出显示顺序：父在前，子紧随其后（同级保持原生顺序）
-     * @param {readonly string[]} ids 原生顺序的工作区 id
-     * @param {Record<string, string>} hierarchy 子 id → 父 id 映射
-     * @returns {string[]} 显示顺序
-     */
-    function hierarchyOrder(ids, hierarchy) {
-      const present = new Set(ids) // 在场的 id
-      const children = new Map() // 父 → 子列表（保持传入顺序）
-      const roots = [] // 树根
-      for (const id of ids) { // 逐个节点分类
-        const parent = hierarchy[id] // 虚拟父
-        if (parent !== undefined && present.has(parent) && parent !== id) { // 父在场 → 归入其子列表
-          const bucket = children.get(parent) // 取子列表
-          if (bucket === undefined) children.set(parent, [id]) // 首次建桶
-          else bucket.push(id) // 追加
-        } else roots.push(id) // 无父 → 树根
-      }
-      const ordered = [] // 显示顺序
-      const seen = new Set() // 已输出集合
-      const emit = (id) => { // 深度优先输出
-        if (seen.has(id)) return // 防重复/成环
-        seen.add(id) // 记录
-        ordered.push(id) // 输出自身
-        for (const child of children.get(id) ?? []) emit(child) // 递归输出子树
-      }
-      for (const id of roots) emit(id) // 按根顺序展开
-      for (const id of ids) emit(id) // 成环兜底：漏掉的按原顺序补齐
-      return ordered // 返回
-    }
-
-    /**
-     * 创建帧级合并调度器：一帧最多执行一次，执行中再请求则顺延到下一帧
-     * 观察器回调只调用 request，绝不在回调里直接改 DOM（这是卡死的根因）
-     * @param {(callback: () => void) => void} scheduleFrame 帧调度（浏览器为 requestAnimationFrame）
-     * @param {() => void} run 实际工作
-     * @returns {{ request: () => void, flush: () => void }} 调度器
-     */
-    function createFrameScheduler(scheduleFrame, run) {
-      let pending = false // 是否已排队
-      const fire = () => { // 到帧执行
-        if (!pending) return // 已被 flush 或兜底定时器抢先执行：这次回调作废
-        pending = false // 先复位，执行中的再调度会重新排队
-        run() // 执行工作
-      }
-      return {
-        request: () => { // 请求一次执行
-          if (pending) return // 已排队则合并
-          pending = true // 标记排队
-          scheduleFrame(fire) // 排到下一帧
-          setTimeout(fire, 250) // 兜底：窗口被最小化/后台时 rAF 可能暂停，用定时器保证最终一定重绘
-        },
-        flush: () => { // 立即执行（用户交互后要立刻看到结果）
-          if (!pending) { run(); return } // 没有排队也要立即执行
-          pending = false // 撤销排队
-          run() // 执行
-        },
-      }
     }
 
     // —— "最近对话"模块状态（手写 DOM，注入侧栏滚动容器顶部 = 工作区区块最上面）——
@@ -697,337 +518,6 @@ window.__ModuleLoader__.load({
       renderRecentModule() // 首次渲染
       console.info('[dsh-workspace-change] 最近对话模块已注入工作区顶部') // 诊断日志（控制台可见）
       return true // 注入成功
-    }
-
-    // —— 虚拟父子层级：状态 ——
-    let hierarchyMap = {} // 当前映射（子 id → 父 id），由 API 同步
-    const hierarchyCollapsed = new Set() // 折叠节点集合（仅本次会话，不落盘）
-    let hierarchyObserver = null // 工作区树观察器
-    let hierarchyObserved = null // 观察器当前盯着的树（树被重建时需换绑）
-    let hierarchyBound = null // 已绑定拖放的树（避免重复监听）
-    let hierarchyStyleReady = false // 缩进样式是否已注入
-    let hierarchyDragChild = null // 拖动中的子工作区 id（null = 没有进行中的拖动）
-    let hierarchyDragTarget = null // 当前高亮的放置目标行
-    const hierarchyToggled = new Set() // 用户点过的行：之后折叠态跟随原生展开/收起
-    const HIERARCHY_MIME = 'application/x-wsc-workspace' // 拖放自定义 MIME（与原生 text/plain 隔离）
-    const HIERARCHY_OBSERVE = { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] } // 结构变动 + 原生展开态
-
-    /** 帧调度器：观察器只 request，真正的 DOM 写入都在这里合并执行 */
-    const hierarchyScheduler = createFrameScheduler(
-      typeof requestAnimationFrame === 'function' ? (callback) => { requestAnimationFrame(callback) } : (callback) => { setTimeout(callback, 16) },
-      () => { applyHierarchyNow() }, // 实际工作
-    )
-
-    /**
-     * 注入缩进样式：在原生 padding 表达式后追加插件自己的变量
-     * 原生类名是 CSS Modules 哈希，只能用稳定的 data-row-key 属性选择器
-     * @returns {void}
-     */
-    function ensureHierarchyStyle() {
-      if (hierarchyStyleReady) return // 已注入
-      hierarchyStyleReady = true // 标记（注入失败也不反复尝试）
-      const style = document.createElement('style') // 新建样式节点
-      style.setAttribute('data-wsc-style', 'hierarchy') // 便于卸载时清理
-      style.textContent = [
-        '[data-row-key^="workspace:"],[data-row-key^="session:"]{padding-inline-start:calc(var(--dsh-sidebar-row-padding, 8px) - var(--dsh-sidebar-paint-inset, 0px) + var(--dsh-workspace-indent, 0px) + var(--dsh-wsc-indent, 0px)) !important;}', // 原生缩进 + 虚拟缩进
-      ].join('') // 合并成一条样式
-      document.head.append(style) // 注入
-    }
-
-    /**
-     * 找到原生工作区树容器（排除搜索结果等其它 role="tree"）
-     * @returns {HTMLElement|null} 树容器
-     */
-    function findHierarchyTree() {
-      const slot = document.querySelector('[data-slot="sidebar.workspaces"]') // 工作区块
-      if (slot === null) return null // 未渲染
-      for (const tree of slot.querySelectorAll('[role="tree"]')) { // 可能有多个树（搜索结果）
-        if (tree.querySelector('[data-row-key^="workspace:"]') !== null) return tree // 含工作区行的那棵
-      }
-      return null // 没有
-    }
-
-    /**
-     * 取工作区行所属的区块元素（区块 = 头部行 + 会话行 + 原生子级）
-     * @param {HTMLElement} row 工作区头行
-     * @param {HTMLElement} tree 树容器
-     * @returns {HTMLElement|null} 区块元素
-     */
-    function sectionOfRow(row, tree) {
-      let node = row // 从行开始向上
-      while (node !== null) { // 逐级上溯
-        const parent = node.parentElement // 父元素
-        if (parent === null) return null // 到了根
-        if (parent === tree || parent.getAttribute('role') === 'group') return node // 父是树或原生子级容器 → 当前即区块
-        node = parent // 继续上溯
-      }
-      return null // 不在树内
-    }
-
-    /**
-     * 收集树里的工作区块（跳过"未分组"桶）
-     * @param {HTMLElement} tree 树容器
-     * @returns {{ id: string, section: HTMLElement, row: HTMLElement }[]} 区块列表
-     */
-    function collectHierarchySections(tree) {
-      const entries = [] // 结果
-      for (const row of tree.querySelectorAll('[data-row-key^="workspace:"]')) { // 所有工作区头行
-        const id = (row.getAttribute('data-row-key') ?? '').slice('workspace:'.length) // 去掉前缀即工作区 id
-        if (id === '') continue // 未分组桶不是真实工作区
-        const section = sectionOfRow(row, tree) // 所属区块
-        if (section === null) continue // 定位失败跳过
-        entries.push({ id, section, row }) // 记录
-      }
-      return entries // 返回
-    }
-
-    /**
-     * 写缩进变量（幂等：值没变就不写，避免无谓的样式变更）
-     * 必须始终显式写入（含 0px）：自定义属性会继承，移除后原生子级会继承父区块的额外缩进
-     * @param {HTMLElement} section 区块元素
-     * @param {number} depth 虚拟深度（根 = 1）
-     * @returns {void}
-     */
-    function writeHierarchyIndent(section, depth) {
-      const extra = `${(depth - 1) * HIERARCHY_INDENT_PX}px` // 额外缩进（0px 也要写，压住继承）
-      if (section.style.getPropertyValue('--dsh-wsc-indent') === extra) return // 没变
-      section.style.setProperty('--dsh-wsc-indent', extra) // 写入
-    }
-
-    /**
-     * 把折叠态对齐到用户操作过的原生行
-     * 没被点过的行保持展开：原生默认是收起的，若一开始就跟随会把刚拖进来的子级藏起来
-     * @param {{ id: string, row: HTMLElement }[]} entries 区块
-     * @returns {void}
-     */
-    function syncCollapseWithNative(entries) {
-      for (const { id, row } of entries) { // 逐行对齐
-        if (!hierarchyToggled.has(id)) continue // 用户没点过这一行：保持插件自己的展开态
-        if (row.getAttribute('aria-expanded') === 'false') hierarchyCollapsed.add(id) // 原生收起 → 子树一并收起
-        else hierarchyCollapsed.delete(id) // 原生展开 → 子树展开
-      }
-    }
-
-    /**
-     * 应用层级：缩进、折叠隐藏、显示顺序
-     * 全程只在调度器里执行，观察器已断开，自身写入不会再触发观察器
-     * @returns {void}
-     */
-    function applyHierarchyNow() {
-      const tree = findHierarchyTree() // 树容器
-      if (tree === null) return // 未渲染
-      const entries = collectHierarchySections(tree) // 区块
-      if (entries.length === 0) return // 没有工作区
-      ensureHierarchyStyle() // 保证缩进样式在位
-      const observed = hierarchyObserved // 当前盯着的树（可能为 null）
-      hierarchyObserver?.disconnect() // 写入期间断开：自身写入绝不触发下一轮
-      try { // 保证异常也能恢复观察
-        renderHierarchy(tree, entries) // 实际渲染
-      } finally {
-        if (hierarchyObserver !== null) hierarchyObserver.observe(observed ?? tree, HIERARCHY_OBSERVE) // 恢复观察（未挂载时先盯当前树）
-      }
-    }
-
-    /**
-     * 执行一轮渲染（由 applyHierarchyNow 在断开观察器的情况下调用）
-     * @param {HTMLElement} tree 树容器
-     * @param {{ id: string, section: HTMLElement, row: HTMLElement }[]} entries 区块
-     * @returns {void}
-     */
-    function renderHierarchy(tree, entries) {
-      const ids = entries.map((entry) => entry.id) // 在场的工作区 id
-      const present = new Set(ids) // 快速判定
-      const live = {} // 只保留两端都在场的关系
-      for (const [childId, parentId] of Object.entries(hierarchyMap)) { // 逐条过滤
-        if (present.has(childId) && present.has(parentId)) live[childId] = parentId // 双方都在场
-      }
-      const depths = hierarchyDepths(live, ids) // 深度表
-      syncCollapseWithNative(entries) // 先把折叠态对齐原生展开/收起
-      const hidden = hiddenByCollapse(live, hierarchyCollapsed) // 折叠隐藏集合
-      for (const entry of entries) { // 逐区块渲染
-        const { id, section } = entry // 拆解
-        writeHierarchyIndent(section, depths.get(id) ?? 1) // 缩进
-        const wantDisplay = hidden.has(id) ? 'none' : '' // 折叠隐藏 → none，否则还原原生（不再有文件夹 flex）
-        if (section.style.display !== wantDisplay) section.style.display = wantDisplay // 只在变化时写
-      }
-      applyHierarchyOrder(tree, entries, live) // 显示顺序
-    }
-
-    /**
-     * 把虚拟子级排到父级后面：仅用 CSS order 调整视觉顺序，绝不移动 DOM 节点
-     * 移动 DOM 会让 React 的兄弟节点失配（insertBefore 抛错），所以这里只改 order
-     * @param {HTMLElement} tree 树容器
-     * @param {{ id: string, section: HTMLElement }[]} entries 区块
-     * @param {Record<string, string>} live 在场的层级映射
-     * @returns {void}
-     */
-    function applyHierarchyOrder(tree, entries, live) {
-      const direct = Array.from(tree.children) // 树的直接子元素
-      const sectionId = new Map() // 区块元素 → 工作区 id
-      for (const entry of entries) sectionId.set(entry.section, entry.id) // 建立索引
-      const levels = direct.map((element) => ({ element, id: sectionId.get(element) ?? null })) // 逐个子元素取 id
-      const levelIds = levels.filter((item) => item.id !== null).map((item) => item.id) // 本级工作区 id
-      const hasRelation = levelIds.some((id) => live[id] !== undefined) // 本级是否有虚拟关系
-      if (!hasRelation) { // 没有虚拟关系：彻底还原原生布局
-        if (tree.style.display !== '') tree.style.display = '' // 清掉 flex
-        if (tree.style.flexDirection !== '') tree.style.flexDirection = '' // 清掉方向
-        for (const child of direct) { // 清掉每行的 order
-          if (child.style.order !== '') child.style.removeProperty('order') // 只在有值时移除
-        }
-        return // 结束
-      }
-      if (tree.style.display !== 'flex') tree.style.display = 'flex' // 需要 order 生效
-      if (tree.style.flexDirection !== 'column') tree.style.flexDirection = 'column' // 纵向排列
-      const byId = new Map() // id → 直接子元素
-      for (const item of levels) if (item.id !== null) byId.set(item.id, item.element) // 建索引
-      const ordered = hierarchyOrder(levelIds, live) // 目标顺序
-      const sequence = ordered.map((id) => byId.get(id)).filter((element) => element !== undefined) // 目标元素序列
-      for (let index = 0; index < levels.length; index += 1) { // 非工作区块按原生位置插回
-        if (levels[index].id !== null) continue // 工作区块已排好
-        sequence.splice(Math.min(index, sequence.length), 0, levels[index].element) // 插回原位置
-      }
-      for (let index = 0; index < sequence.length; index += 1) { // 逐个写入 order
-        const value = String(index) // 目标序号
-        if (sequence[index].style.order !== value) sequence[index].style.order = value // 只在变化时写
-      }
-    }
-
-    /**
-     * 从宿主拉取最新层级映射
-     * @returns {Promise<void>} 拉取完成
-     */
-    async function refreshHierarchy() {
-      try {
-        const response = await fetch('/api/workspace-change/hierarchy', { // 查询路由
-          method: 'POST',
-          headers: { 'content-type': 'application/json' }, // JSON 头
-          body: JSON.stringify({ action: 'list' }), // 只读动作
-        })
-        if (!response.ok) return // HTTP 失败保留旧映射
-        const body = await response.json() // 解析外壳
-        if (body.ok === false || body.value?.hierarchy === undefined) return // 业务失败保留旧映射
-        hierarchyMap = normalizeHierarchy(body.value.hierarchy) // 更新映射
-        hierarchyScheduler.request() // 排一次重绘
-      } catch { /* 网络失败保留旧映射 */ }
-    }
-
-    /**
-     * 挂载层级渲染：注入样式、观察树结构、绑定拖放
-     * @returns {boolean} 是否已挂在树上
-     */
-    function mountHierarchy() {
-      const tree = findHierarchyTree() // 树容器
-      if (tree === null) return false // 还没渲染
-      ensureHierarchyStyle() // 样式在位
-      hierarchyObserver ??= new MutationObserver(() => { hierarchyScheduler.request() }) // 结构变了只排队，不直接改 DOM
-      if (hierarchyObserved === tree) return true // 已盯住同一棵树：观察器会继续送变化
-      hierarchyObserver.disconnect() // 停掉旧的观察
-      hierarchyObserver.observe(tree, HIERARCHY_OBSERVE) // 盯住新树
-      hierarchyObserved = tree // 记录
-      bindHierarchyDrag(tree) // 绑定拖放
-      hierarchyScheduler.request() // 排一次重绘
-      return true // 已挂载
-    }
-
-    /**
-     * 调用 API 设置父子关系并刷新显示
-     * @param {string} childId 子工作区 id
-     * @param {string|null} parentId 父工作区 id（null = 解除）
-     * @returns {Promise<boolean>} 是否成功
-     */
-    async function setHierarchy(childId, parentId) {
-      try {
-        const response = await fetch('/api/workspace-change/hierarchy', { // 设置路由
-          method: 'POST',
-          headers: { 'content-type': 'application/json' }, // JSON 头
-          body: JSON.stringify({ action: 'set', childId, parentId }), // JSON 体
-        })
-        const body = await response.json() // 解析外壳
-        if (body.ok === false) { // 被拒绝（成环/超 5 层/未知 id）
-          console.warn('[dsh-workspace-change] 层级设置被拒绝：', body.error?.code, body.error?.message) // 诊断
-          return false // 未生效
-        }
-        hierarchyMap = normalizeHierarchy(body.value?.hierarchy ?? {}) // 更新映射
-        hierarchyScheduler.request() // 重绘
-        return true // 成功
-      } catch (error) {
-        console.warn('[dsh-workspace-change] 层级设置失败：', error) // 诊断
-        return false // 失败
-      }
-    }
-
-    /**
-     * 清除拖放高亮
-     * @returns {void}
-     */
-    function clearHierarchyHighlight() {
-      if (hierarchyDragTarget === null) return // 没有高亮
-      hierarchyDragTarget.style.removeProperty('outline') // 取消描边
-      hierarchyDragTarget.style.removeProperty('outline-offset') // 取消偏移
-      hierarchyDragTarget = null // 复位
-    }
-
-    /**
-     * 给工作区树绑定拖放：拖工作区行到另一个工作区行即建立父子关系
-     * @param {HTMLElement} tree 树容器
-     * @returns {void}
-     */
-    function bindHierarchyDrag(tree) {
-      if (hierarchyBound === tree) return // 同一棵树只绑定一次
-      hierarchyBound = tree // 记录
-      const rowOf = (target) => (target instanceof Element ? target.closest('[data-row-key^="workspace:"]') : null) // 就近取工作区行
-      const idOf = (row) => (row === null ? '' : (row.getAttribute('data-row-key') ?? '').slice('workspace:'.length)) // 行 → 工作区 id
-      tree.addEventListener('dragstart', (event) => { // 捕获阶段先于原生处理器
-        const row = rowOf(event.target) // 起点行
-        const id = idOf(row) // 起点工作区
-        if (id === '') return // 未分组桶或非工作区行，不接管
-        hierarchyDragChild = id // 记录拖动来源
-        event.dataTransfer?.setData(HIERARCHY_MIME, id) // 写入自定义 MIME（原生读不到）
-        event.stopPropagation() // 阻断原生"工作区拖动排序"，避免两套语义打架
-      }, true)
-      tree.addEventListener('dragover', (event) => { // 悬停判定
-        if (hierarchyDragChild === null) return // 不是本插件的拖动
-        if (!Array.from(event.dataTransfer?.types ?? []).includes(HIERARCHY_MIME)) return // 载荷不匹配
-        const row = rowOf(event.target) // 目标行
-        const id = idOf(row) // 目标工作区
-        if (row === null || id === '' || id === hierarchyDragChild) return // 不能拖到自己/未分组桶
-        event.preventDefault() // 允许放下
-        event.stopPropagation() // 不让原生画插入标记
-        if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move' // 光标语义
-        if (hierarchyDragTarget !== row) { // 换了目标
-          clearHierarchyHighlight() // 先清旧高亮
-          hierarchyDragTarget = row // 记录新目标
-          row.style.outline = '2px dashed var(--dsw-alias-state-business-primary,#3975ea)' // 虚线提示
-          row.style.outlineOffset = '-2px' // 描边贴住行边缘
-        }
-      }, true)
-      tree.addEventListener('dragleave', (event) => { // 离开目标行
-        if (hierarchyDragTarget === null || !(event.target instanceof Element)) return // 没有高亮或来源异常
-        if (event.target.closest('[data-row-key^="workspace:"]') !== hierarchyDragTarget) return // 不是高亮的行
-        if (event.relatedTarget instanceof Node && hierarchyDragTarget.contains(event.relatedTarget)) return // 只是行内子元素间移动
-        clearHierarchyHighlight() // 真正离开才清除
-      }, true)
-      tree.addEventListener('drop', (event) => { // 放下即建立层级
-        const childId = hierarchyDragChild // 拖动来源
-        const row = rowOf(event.target) // 目标行
-        const parentId = idOf(row) // 父工作区
-        hierarchyDragChild = null // 复位拖动状态
-        clearHierarchyHighlight() // 清高亮
-        if (childId === null || row === null || parentId === '' || parentId === childId) return // 无效放置
-        event.preventDefault() // 阻止原生处理
-        event.stopPropagation() // 阻止冒泡
-        void setHierarchy(childId, parentId) // 异步写入
-      }, true)
-      tree.addEventListener('dragend', () => { // 拖动结束（含取消）
-        hierarchyDragChild = null // 复位
-        clearHierarchyHighlight() // 清高亮
-      }, true)
-      tree.addEventListener('click', (event) => { // 原生展开/收起发生在行上，这里只做登记
-        const id = idOf(rowOf(event.target)) // 被点的行
-        if (id === '') return // 不是真实工作区
-        hierarchyToggled.add(id) // 之后这一行的折叠态跟随原生
-        hierarchyScheduler.request() // 等原生把 aria-expanded 改好后对齐一次
-      }, true)
     }
 
     /** cordis 依赖的服务名：工作区/会话（排序与最近列表）、槽位（设置页与对话框）、右键菜单（菜单贡献） */
@@ -1243,7 +733,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 插件挂载入口：订阅快照变化、监听用户输入，启动首轮校验
-     * 快照变化仅在已解锁时重排；键盘输入解锁并触发结算
+     * 快照变化在已解锁或有新会话活动时重排；键盘输入解锁并触发结算
      * @param {object} ctx cordis 插件上下文
      * @returns {void}
      */
@@ -1283,28 +773,9 @@ window.__ModuleLoader__.load({
       } catch (error) { // 模块异常仅告警
         console.warn('[dsh-workspace-change] 最近对话模块初始化失败：', error) // 诊断日志
       }
-      // —— 虚拟父子层级：拉映射 + 懒挂载（工作区树可能晚就绪或重建，用心跳兜底）——
-      try {
-        void refreshHierarchy() // 异步拉映射，失败不影响其它功能
-        mountHierarchy() // 立即试一次
-        const hierarchyTimer = setInterval(() => { mountHierarchy() }, 1000) // 1s 心跳：树重建或晚到时自动补挂（幂等，命中时只做一次身份比较）
-        ctx.effect(() => () => { // 卸载清理
-          clearInterval(hierarchyTimer) // 停心跳
-          hierarchyObserver?.disconnect() // 停观察
-          hierarchyObserver = null // 复位
-          hierarchyObserved = null // 复位
-          hierarchyBound = null // 复位
-          hierarchyDragChild = null // 复位
-          clearHierarchyHighlight() // 清掉可能残留的高亮
-          for (const el of document.querySelectorAll('[data-wsc-style]')) el.remove() // 移除注入样式
-          hierarchyStyleReady = false // 复位样式标记
-        }, 'dsh-workspace-change.hierarchy')
-      } catch (error) { // 模块异常仅告警
-        console.warn('[dsh-workspace-change] 层级模块初始化失败：', error) // 诊断日志
-      }
       const onSnapshot = () => {
         // 会话活动时间变新（消息生成完成等）说明确有会话重新活跃：即便输入宽限期已过，也解锁一次重排
-        // 这样"老会话重新对话"后 updatedAt 刷新能被 G1/G2 结算，而不是被 inputArmed 闸门吞掉
+        // 这样"老会话重新对话"后 updatedAt 刷新能被工作区活跃度排序结算，而不是被 inputArmed 闸门吞掉
         const activity = maxSessionActivity(ctx.sessions.list.getSnapshot())
         if (isNewActivity(activity, lastSeenActivity)) { // 活动时间前进：重新解锁并调度
           lastSeenActivity = activity // 记录新值，避免同一活动重复触发
@@ -1347,7 +818,7 @@ window.__ModuleLoader__.load({
         id: 'workspace-change', // 贡献命名空间 id
         target: 'workspace', // 工作区行右键菜单
         order: 100, // 在原生项之后
-        resolve: (target) => { // 动作列表：设置入口 + （有虚拟父时）解除父子关系
+        resolve: (target) => { // 动作列表：仅保留工作区设置入口
           const actions = [{ // 动作：工作区设置（带图标，与重命名/复制目录同规格）
             id: 'open-settings', // 动作 id
             label: '工作区设置', // 菜单文案
@@ -1357,14 +828,6 @@ window.__ModuleLoader__.load({
               title: target.displayTitle ?? target.path, // 显示名兜底路径
             }) },
           }]
-          if (hierarchyMap[target.workspaceId] !== undefined) { // 该工作区当前是某个工作区的虚拟子级
-            actions.push({ // 动作：解除父子关系
-              id: 'detach-hierarchy', // 动作 id
-              label: '移出父工作区', // 菜单文案
-              icon: { key: 'workspace-change-settings', src: WORKSPACE_CHANGE_ICON_SRC }, // 复用同一图标，避免新增图标槽
-              run: () => { void setHierarchy(target.workspaceId, null) }, // 解除映射（子树整体回到原位）
-            })
-          }
           return actions // 返回动作列表
         },
       }), 'dsh-workspace-change.context-menu')
@@ -1384,6 +847,6 @@ window.__ModuleLoader__.load({
       // 菜单贡献与 overlay 条目的注销由各自的 ctx.effect / slots.inject 生命周期托管
     }
 
-    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, normalizeHierarchy, hierarchyDepths, hiddenByCollapse, hierarchyOrder, createFrameScheduler } }; // 交还模块契约；__algo 仅供离线算法检查
+    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions } }; // 交还模块契约；__algo 仅供离线算法检查
   },
 });

@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'; // 读取被测插件源码
 globalThis.window = { __ModuleLoader__: { load: (mod) => { globalThis.__plugin = mod; } } }; // 伪造 DSH 模块加载器
 await import('../client.js'); // 执行插件脚本，触发 load 回调
 const entry = globalThis.__plugin.factory(() => ({})); // 调用 factory 取回模块导出（含算法钩子）
-const { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, sessionTargetOrder, applySessionOrder, recentSessions, hierarchyRows, hiddenByCollapse } = entry.__algo; // 取出待测纯函数（含活动解锁判定 isNewActivity）
+const { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions } = entry.__algo; // 取出待测纯函数（工作区排序 + 活动解锁 + 最近对话）
 
 /**
  * 按 DOM insertBefore 语义重排数组（模拟宿主工作区顺序写入）
@@ -43,6 +43,12 @@ function check(actual, expected, label) {
     console.log(`✓ ${label}`); // 输出通过
   }
 }
+
+// —— 粗粒度回归：最近对话模块实现不能被精简误删（apply 里仍在调用）——
+const clientSource = readFileSync(new URL('../client.js', import.meta.url), 'utf8'); // 读客户端源码
+check(clientSource.includes('function renderRecentModule()'), true, '最近对话渲染函数存在'); // 渲染入口
+check(clientSource.includes('function injectRecentModule(ctx)'), true, '最近对话注入函数存在'); // 注入入口
+check(clientSource.includes('let recentContainer = null'), true, '最近对话容器状态存在'); // 容器状态
 
 // —— 用例 1：无会话参与时退化为创建时间倒序 ——
 const items = [ // 构造创建工作区快照（创建时间各不相同、均无会话）
@@ -103,31 +109,7 @@ check(targetOrder(tied, emptySessions), ['z', 'x', 'y'], '同活跃度保持原�
 // —— 用例 6：会话快照缺容错（会话未知时按创建时间兜底） ——
 check(targetOrder(mixed, undefined), ['d', 'b', 'a'], '会话快照缺失时按创建时间兜底');
 
-// —— 用例 7（G2）：组内会话按 updatedAt 倒序 ——
-const wsSessions = ['s-old', 's-new', 's-mid']; // 某工作区挂载的会话（当前序）
-const sessionSessions = { byId: { // 会话活动时间
-  's-old': { updatedAt: Date.parse('2026-11-01T00:00:00Z') },
-  's-new': { updatedAt: Date.parse('2026-12-07T00:00:00Z') },
-  's-mid': { updatedAt: Date.parse('2026-12-05T00:00:00Z') },
-} };
-check(sessionTargetOrder(wsSessions, sessionSessions), ['s-new', 's-mid', 's-old'], '组内会话 = updatedAt 倒序');
-
-// —— 用例 8（G2）：组内逆序归位收敛（insertSessionBefore 语义）——
-const group = [...wsSessions]; // 复制当前组内序
-const groupFake = { insertSessionBefore: async (workspaceId, sessionId, before) => { // 假服务：按 DOM 语义在组内重排
-  const from = group.indexOf(sessionId); // 找到被移动会话
-  if (from === -1) return; // 不存在无操作
-  group.splice(from, 1); // 移除（DOM 移动语义）
-  const to = before === undefined ? group.length : group.indexOf(before); // 重新定位锚点
-  group.splice(to, 0, sessionId); // 插入锚点前
-} };
-await applySessionOrder(groupFake, 'ws-1', sessionTargetOrder(wsSessions, sessionSessions)); // 执行归位
-check(group, ['s-new', 's-mid', 's-old'], '组内排列收敛到活动时间倒序');
-
-// —— 用例 9（G2）：未知会话沉底保持稳定 ——
-check(sessionTargetOrder(['unknown', 'known'], { byId: { known: { updatedAt: 100 } } }), ['known', 'unknown'], '未知会话沉底');
-
-// —— 用例 10（最近对话）：全局最新 5 条，过滤 subagent/归档/blank ——
+// —— 用例 7（最近对话）：全局最新 5 条，过滤 subagent/归档/blank ——
 const allSessions = { ids: ['s1', 's2', 's3', 's4', 's5', 's6', 's7'], byId: { // 7 个会话
   s1: { updatedAt: 100, title: '旧对话' }, // 最旧
   s2: { updatedAt: 200, title: '次旧' },
@@ -213,19 +195,37 @@ check(hotOrder.indexOf('agent') < hotOrder.indexOf('work-profile'), true, '父�
 // —— 用例 18（兄弟互不串）：子的活跃不误抬到同级另一个顶层工作区 ——
 check(targetOrder(hotItems, hotChildSessions, {})[0], 'dws', '不传层级时只有子自己升顶（对照：父不动）');
 
+// —— 用例 18b（rc.2 占位会话）：新建空白会话只是占位，创建时间不算工作区活跃度 ——
+const placeholderItems = [ // 两个顶层工作区：real 有真实对话，blank 只有新建空白占位会话
+  { workspaceId: 'real', path: 'D:\\Programs\\real', createdAt: '2026-01-01T00:00:00Z', sessionIds: ['s-real'] }, // 有真实会话
+  { workspaceId: 'blank', path: 'D:\\Programs\\blank', createdAt: '2026-01-01T00:00:00Z', sessionIds: ['s-blank'] }, // 只有空白占位
+];
+const placeholderSessions = { byId: {
+  's-real': { updatedAt: Date.parse('2026-12-15T00:54:40Z') }, // 真实会话：用户刚发过消息
+  's-blank': { updatedAt: Date.parse('2026-12-15T01:03:58Z'), blank: true }, // 空白占位：时间更晚但没有真实活动
+} };
+check(targetOrder(placeholderItems, placeholderSessions), ['real', 'blank'], '空白占位会话不抬升工作区');
+
+// —— 用例 18c（rc.2 占位会话）：空白占位也不应沿着路径上卷、抬升父目录 ——
+const placeholderTreeItems = [ // 父目录下有一个只有空白占位会话的子目录，对照顶层工作区 other
+  { workspaceId: 'parent', path: 'D:\\Programs\\agent-skill', createdAt: '2026-01-01T00:00:00Z', sessionIds: [] }, // 父目录
+  { workspaceId: 'child', path: 'D:\\Programs\\agent-skill\\child', createdAt: '2026-01-01T00:00:00Z', sessionIds: ['s-blank'] }, // 只有空白占位
+  { workspaceId: 'other', path: 'D:\\Programs\\other', createdAt: '2026-12-14T00:00:00Z', sessionIds: [] }, // 较早的真实创建时间
+];
+check(targetOrder(placeholderTreeItems, placeholderSessions, pathHierarchy(placeholderTreeItems)), ['other', 'parent', 'child'], '空白占位会话不上卷到父目录');
+
 // —— 用例 19（活动探测）：maxSessionActivity 正确识别会话活动时间前进 ——
 check(maxSessionActivity({ byId: { a: { updatedAt: 100 }, b: { updatedAt: 300 }, c: { updatedAt: 200 } } }), 300, '活动探测：取所有会话 updatedAt 的最大值');
 check(maxSessionActivity({ byId: {} }), 0, '活动探测：空快照返回 0');
 check(maxSessionActivity({ byId: { a: { updatedAt: 100 }, b: { updatedAt: 'bad' }, c: {} } }), 100, '活动探测：忽略非法/缺失时间戳');
 check(maxSessionActivity(undefined), 0, '活动探测：快照缺失返回 0');
+check(maxSessionActivity({ byId: { real: { updatedAt: 100 }, blank: { updatedAt: 300, blank: true } } }), 100, '活动探测：忽略空白占位会话');
 
 // —— 用例 20（活动解锁）：活动前进才解锁重排，相等/回退不触发 ——
 check(isNewActivity(300, 100), true, '活动解锁：时间前进应解锁');
 check(isNewActivity(100, 100), false, '活动解锁：时间相等不触发');
 check(isNewActivity(50, 100), false, '活动解锁：时间回退不触发');
 check(isNewActivity(undefined, 100), false, '活动解锁：非法值不触发');
-
-// 层级渲染的纯函数用例已集中到 test/hierarchy.check.mjs（深度/折叠/顺序/调度器）
 
 if (failed > 0) process.exit(1); // 有失败则以非零码退出，供 CI/验收拦截
 console.log('活跃度 + 组内会话 + 最近对话算法检查全部通过'); // 全部通过时输出总结

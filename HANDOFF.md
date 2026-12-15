@@ -244,3 +244,31 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **测试**：sort.check.mjs 新增 8 项（活动探测：最大值/空/非法/缺失 4 项；解锁判定：前进/相等/回退/非法 4 项）
 - **需重启 DSH 验证**：会话顺序写入走 `workspaces.insertSessionBefore` 改原生注册表，修复后须重启观察会话是否真的按活动时间重排
 - **版本**：1.1.33 → 1.1.34
+
+## 修复 DSH 0.3.0-rc.2 空白占位会话污染工作区活跃度（2026-12-15，v1.1.35）
+
+- **起因**：用户反馈今天更新小版本（DSH 0.3.0-rc.2，新增原生 workspace-tree 工作区树视图）后，工作区树里的文件夹不再随会话活跃度在工作区里上升
+- **诊断**：实测当前 localStorage 视图状态为 `groupBy:"workspace-tree"`、`orderBy:"manual"`。真实数据里 ViNote 在 2026-12-15T01:03:58Z 出现一个新建空白占位会话（projcache `blank:true`、`lastPromptAt:null`、`createdAt:1797296638366`），workspace.json 在其后 1 秒被重排为 `[agent-skill, ViNote, dsh-workspace-change, ...]`——G1 的 `targetOrder` 把 blank 占位会话的 updatedAt/createdAt 当成会话活动，并在路径上卷中把 ViNote/agent-skill 抬到刚活跃的 dsh-workspace-change 之前
+- **修复**：client.js `targetOrder` 遍历会话时 `summary?.blank === true` 直接 continue（不算工作区活跃度、不参与父目录上卷）；`maxSessionActivity` 同样跳过 blank（避免新建占位会话造成假活动通知）；与已有 `recentSessions` 的空白占位过滤口径对齐
+- **测试**：`test/sort.check.mjs` 新增 3 项——空白占位会话不抬升工作区、不沿路径上卷父目录、活动探测忽略占位。修复前前两项失败（`['blank','real']`、`['parent','child','other']`），修复后全套通过
+- **真实数据核验**：过滤 blank 后预期顶层顺序 `agent-skill > dsh-workspace-change > ViNote > DS BOT …`，`agent-skill` 子目录 `dsh-workspace-change > ViNote > …` 符合预期
+- **附带观察（未在本版改动）**：rc.2 的 `orderBy:"manual"` 模式下工作区会话显示顺序走浏览器本地 `sessionOrderByAccount` 缓存，会覆盖插件 G2 写入的 `workspace.sessionIds` 服务器顺序；当前 UI 里 dsh-workspace-change 下的当前会话仍排在旧会话后，若需在 manual 模式强制时间序需另处理该本地缓存
+- **版本**：1.1.34 → 1.1.35
+
+
+## 精简：移除被 DSH 0.3.0-rc.2 原生替代的旧逻辑（2026-12-15，v1.1.36）
+
+- **决策**：DSH 0.3.0-rc.2 已原生支持 `groupBy:"workspace-tree"`（按路径嵌套的工作区树、折叠、同级拖拽排序）与 `orderBy:"updated"`（组内会话按更新时间倒序），插件不再重复实现这两块
+- **删除范围**：client.js 删除手动虚拟父子层级全套（hierarchyMap/缩进/CSS order/折叠同步/拖放/观察器/帧调度器）、G2 会话排序（sessionTargetOrder/applySessionOrder）与 sortSessions 配置、右键菜单"移出父工作区"项；index.js 删除 hierarchy 存储字段、深度/成环校验与 /api/workspace-change/hierarchy 路由；删除 test/hierarchy.check.mjs、test/hierarchy.dom.mjs 与 sort.check.mjs 的 G2 用例；README(.en)/RELEASE/package.json 同步
+- **保留（未改行为）**：G1 工作区按活跃度倒序（含 pathHierarchy 磁盘路径活跃度上卷、blank 占位过滤、onSnapshot 活动解锁、输入宽限）、最近对话模块、每工作区会话默认设置（preset/权限/模型+力度、保存后已开会话切模型）、设置中心与右键设置入口
+- **存储兼容**：旧 settings.json 里的 `hierarchy` 字段不再读取；下次 persist 时随整体覆盖消失（手动虚拟层级已由原生路径树取代）
+- **rc.2 说明**：组内会话排序改由 DSH 原生视图选项 `排序=按更新时间` 提供；插件不再强制覆盖 manual 模式的本地缓存顺序
+- **测试**：package/sort/host 全套通过；版本 1.1.35 → 1.1.36
+
+
+## 修复 1.1.36 精简误删最近对话实现（2026-12-15，v1.1.37）
+
+- **现象**：重启后侧栏“最近对话”模块不显示
+- **根因**：删虚拟层级区间从 HIERARCHY_INDENT_PX 到 inject 常量，把原夹在层级函数之间的最近对话模块实现（recentContainer/recentCollapsed/recentRenderCtx/recentStyleInjected/escapeHtml/mainSessionIdOf/MARQUEE_PX_PER_MS/bindRecentMarquees/renderRecentModule/injectRecentModule，约 170 行）一并删掉；apply() 里仍调用 injectRecentModule/renderRecentModule，被 try/catch 静默吞掉
+- **修复**：从精简前备份（_backup/dsh-workspace-change_精简前_20261215-092605/client.js）逐字恢复最近对话整块到 relativeTime 之后、inject 常量之前；对比函数清单确认当前版本仅缺少刻意删除的虚拟层级/G2 符号；sort.check.mjs 新增 3 项静态回归断言防止再误删
+- **版本**：1.1.36 → 1.1.37

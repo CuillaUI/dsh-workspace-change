@@ -1,14 +1,17 @@
 ---
 display_name: DSH 工作区统一设置插件
 display_name_en: DSH Workspace Change
-description_zh: DSH 工作区插件：按活跃度自动排序工作区与会话，支持每工作区默认设置与右键设置入口。
-description_en: Sorts DSH workspaces and sessions by activity, with per-workspace defaults and a right-click settings shortcut.
+description_zh: DSH 工作区插件：按活跃度自动排序工作区（子目录活跃度上卷），支持每工作区默认设置与右键设置入口。
+description_en: Sorts DSH workspaces by activity with child activity rolled up, plus per-workspace defaults and a right-click settings shortcut.
 author: CuillaUI
 homepage: cuillaui.github.io
 ---
 
 # CHANGELOG
 
+2026-12-15 09:38(北京时间) 修复 1.1.36 精简误删最近对话模块实现：删虚拟父子层级区间时把夹在中间的 recentContainer/escapeHtml/mainSessionIdOf/MARQUEE_PX_PER_MS/bindRecentMarquees/renderRecentModule/injectRecentModule（约 170 行）一并删掉，apply() 仍调用 renderRecentModule/injectRecentModule 被 try/catch 吞掉导致重启后不显示；从精简前备份恢复这整块（代码逐字未改），sort.check.mjs 增加 3 项静态回归断言（渲染函数/注入函数/容器状态声明存在），其余虚拟层级/G2 删除保持不动；版本 1.1.36 → 1.1.37
+2026-12-15 09:30(北京时间) 精简：DSH 0.3.0-rc.2 已原生提供按路径嵌套的工作区树（展开/折叠/同级排序）和按更新时间排序会话，移除被替代的插件旧逻辑——client.js 删除手动虚拟父子层级（hierarchyMap/缩进/CSS order/折叠同步/拖放/观察器/帧调度器）、删除 G2 组内会话排序（sessionTargetOrder/applySessionOrder）与 sortSessions 配置；index.js 删除 hierarchy 存储字段、深度/成环校验与 /api/workspace-change/hierarchy 路由；删除 test/hierarchy.check.mjs、test/hierarchy.dom.mjs 及 sort.check.mjs 的 G2 用例；README/RELEASE/package.json 同步。保留 G1 工作区活跃度排序（含路径上卷+空白占位过滤）、最近对话、每工作区默认设置与右键设置中心；版本 1.1.35 → 1.1.36
+2026-12-15 09:20(北京时间) 修复 DSH 0.3.0-rc.2 后工作区文件夹不按活动上升：新版点开新会话会建 blank 占位会话（updatedAt=createdAt、无真实 prompt），G1 活跃度把它当会话活动、经路径上卷把该工作区及其父目录抬到前面；targetOrder 与 maxSessionActivity 现在跳过 summary.blank===true（与"最近对话"过滤规则一致），只认真实会话活动。sort.check.mjs 新增 3 项占位会话用例（不抬升工作区/不上卷父目录/活动探测忽略占位）；版本 1.1.34 → 1.1.35
 2026-12-13 13:40(北京时间) 修复"老会话重新对话后不升顶"：根因是 onSnapshot 的 inputArmed 30 秒闸门——消息生成完成后会话 updatedAt 才刷新，此时打字解锁窗口已过，会话快照通知被 !inputArmed 丢弃，G1/G2 不重排（连带父工作区/文件夹也不动）。新增 maxSessionActivity/isNewActivity：会话最大活动时间较基线前进时即使宽限期已过也重新解锁并调度重排，载入/浏览期（活动未变）仍保稳定；apply 启动时初始化活动基线避免误触发。sort.check.mjs 新增 8 项（活动探测 4 + 解锁判定 4）全套通过；版本 1.1.33 → 1.1.34
 
 2026-12-13 12:40(北京时间) DSH 升级 0.3.0-rc.1 后插件被 preflight 禁用（engines 上限 <0.3.0-0 拦截，semver 实测不满足）——GUI 状态栏显示"当前此插件没有启用"。逐项核对插件依赖的全部宿主契约（insertBefore/insertSessionBefore/getSnapshot/subscribe/contextMenus.open 三参可选/settings.section/contextMenu.icon/shell.overlay/agentPresets/permissionPresets/sessionController/agentDefaultModel/workspaceRegistry/sessionProjections/uiWorkspace/agent-created/model-selection/api-session-activity）在 0.3.0 源码全部存在且签名未变，判定为声明过时而非代码不兼容：engines 上限放宽为 <0.4.0-0，版本 1.1.32 → 1.1.33；README(.en) 安装段版本约束同步；重启 DSH 后生效
