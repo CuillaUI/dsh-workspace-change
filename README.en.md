@@ -30,6 +30,15 @@ Community plugin, not an official DeepSeek AI product.
 - **Input-driven, non-intrusive**: the list stays still while loading or opening a session (so you can reliably pick one); rising unlocks after typing or real session activity, and re-locks after 30 seconds of no input.
 - In-group session order and workspace-tree nesting use DSH 0.3.0-rc.2 native capabilities (view options: groupBy=workspace-tree, orderBy=updated).
 
+### Archived session management (ported from archive-manager)
+
+- **Settings → Archived sessions**: dual tabs for archived/active sessions — search (title), favorites-only filter, star to favorite/unfavorite, restore, archive, permanent delete (with confirmation)
+- **Idle cleanup**: set idle days → preview candidates → batch archive (favorites/current/open/running/pending-interaction sessions are protected)
+- **Orphaned subagent cleanup**: detect subagents whose parent session was deleted; one-click cleanup
+- **Rebuild list cache**: rebuild session titles and other list metadata on demand
+- **Sidebar shortcuts**: session right-click → favorite / archive / copy session ID / delete; workspace right-click → archive workspace (hide) / restore / copy folder path
+- **Favorite stars**: a ☆/★ star at the end of each sidebar session row; click to toggle
+
 ### Per-workspace session defaults
 
 - **Mode (agent preset)** / **permission preset** / **model + reasoning effort**, saved per workspace (keyed by canonical path, so renaming a workspace keeps the settings).
@@ -45,6 +54,12 @@ Community plugin, not an official DeepSeek AI product.
 ### Recent conversations
 
 - A "**Recent conversations**" module is embedded at the top of the workspace block: a global view of the five most recent conversations (across workspaces, by last activity). Each row shows only the first 10 characters of the title; click to open the session directly. A "collapse" button on the title row folds the list; it scrolls naturally with the sidebar.
+
+### Move a session to another workspace
+
+- **Right-click a session row** → "**Move to workspace…**": opens a picker of workspace directories — the workspace the session currently lives in is shown **bold with a colored border and a √ badge**; click another workspace to move it there.
+- A move is a **full-history migration**: a session's directory is fixed at creation, so the plugin copies the whole conversation into a new session in the target workspace (new session id, full history and title preserved) and archives the original; when the target directory equals the session's starting directory it is attached directly with no copy.
+- Sessions with running work, subagent sessions, blank sessions and archived sessions cannot be moved; the moved session appears in the sidebar immediately (no refresh needed).
 - Read-only shortcut area: it does not change conversations' directory ownership or workspace grouping.
 
 ## Installation

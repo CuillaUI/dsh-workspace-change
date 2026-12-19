@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'; // 读取被测插件源码
 globalThis.window = { __ModuleLoader__: { load: (mod) => { globalThis.__plugin = mod; } } }; // 伪造 DSH 模块加载器
 await import('../client.js'); // 执行插件脚本，触发 load 回调
 const entry = globalThis.__plugin.factory(() => ({})); // 调用 factory 取回模块导出（含算法钩子）
-const { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions } = entry.__algo; // 取出待测纯函数（工作区排序 + 活动解锁 + 最近对话）
+const { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow } = entry.__algo; // 取出待测纯函数（工作区排序 + 活动解锁 + 最近对话 + 当前工作区定位）
 
 /**
  * 按 DOM insertBefore 语义重排数组（模拟宿主工作区顺序写入）
@@ -214,14 +214,41 @@ const placeholderTreeItems = [ // 父目录下有一个只有空白占位会话�
 ];
 check(targetOrder(placeholderTreeItems, placeholderSessions, pathHierarchy(placeholderTreeItems)), ['other', 'parent', 'child'], '空白占位会话不上卷到父目录');
 
-// —— 用例 19（活动探测）：maxSessionActivity 正确识别会话活动时间前进 ——
+// —— 用例 21（移动到工作区）：会话当前所在工作区定位（√ 高亮依据）——
+const moveItems = [ // 三个工作区：b 挂载 s1，a 与 c 无会话
+  { workspaceId: 'a', sessionIds: [] },
+  { workspaceId: 'b', sessionIds: ['s1'] },
+  { workspaceId: 'c', sessionIds: ['s2'] },
+];
+check(currentWorkspaceRow(moveItems, 's1')?.workspaceId, 'b', '会话 s1 定位到工作区 b（√ 高亮）');
+check(currentWorkspaceRow(moveItems, 's2')?.workspaceId, 'c', '会话 s2 定位到工作区 c');
+check(currentWorkspaceRow(moveItems, 's-missing'), undefined, '未分组会话返回 undefined（无 √）');
+check(currentWorkspaceRow([], 's1'), undefined, '空工作区列表返回 undefined');
+check(currentWorkspaceRow(undefined, 's1'), undefined, '目录缺失容错返回 undefined');
+
+// —— 用例 22（归档面板）：静态回归——归档管理组件与菜单动作存在 ——
+check(clientSource.includes('function ArchiveSection(props)'), true, '归档管理面板组件存在');
+check(clientSource.includes("target: 'session'"), true, '会话右键菜单贡献存在');
+check(clientSource.includes("id: 'workspace-change.session-actions'"), true, '会话动作菜单 id 存在');
+check(clientSource.includes("id: 'workspace-change.workspace-actions'"), true, '工作区动作菜单 id 存在');
+check(clientSource.includes('data-wsc-star'), true, '侧栏收藏星标注入存在');
+// —— 用例 25（回归）：MoveSessionDialog 的 pending 声明必须在 ESC useEffect 依赖数组之前（TDZ 崩溃回归）——
+const moveDialogStart = clientSource.indexOf('function MoveSessionDialog(props)') // 组件起点
+const moveDialogEnd = clientSource.indexOf('function WorkspaceChangeIcon', moveDialogStart) // 组件终点（下一个组件）
+check(moveDialogStart !== -1 && moveDialogEnd > moveDialogStart, true, 'MoveSessionDialog 组件存在')
+const moveDialogSource = clientSource.slice(moveDialogStart, moveDialogEnd) // 组件源码段
+const pendingDecl = moveDialogSource.indexOf('const pending = moveState.getSnapshot()') // pending 声明位
+const escDeps = moveDialogSource.indexOf('}, [pending])') // ESC useEffect 依赖数组位
+check(pendingDecl !== -1 && escDeps > pendingDecl, true, 'pending 声明在 ESC 依赖数组之前（防 TDZ 崩溃）')
+
+// —— 用例 23（活动探测）：maxSessionActivity 正确识别会话活动时间前进 ——
 check(maxSessionActivity({ byId: { a: { updatedAt: 100 }, b: { updatedAt: 300 }, c: { updatedAt: 200 } } }), 300, '活动探测：取所有会话 updatedAt 的最大值');
 check(maxSessionActivity({ byId: {} }), 0, '活动探测：空快照返回 0');
 check(maxSessionActivity({ byId: { a: { updatedAt: 100 }, b: { updatedAt: 'bad' }, c: {} } }), 100, '活动探测：忽略非法/缺失时间戳');
 check(maxSessionActivity(undefined), 0, '活动探测：快照缺失返回 0');
 check(maxSessionActivity({ byId: { real: { updatedAt: 100 }, blank: { updatedAt: 300, blank: true } } }), 100, '活动探测：忽略空白占位会话');
 
-// —— 用例 20（活动解锁）：活动前进才解锁重排，相等/回退不触发 ——
+// —— 用例 24（活动解锁）：活动前进才解锁重排，相等/回退不触发 ——
 check(isNewActivity(300, 100), true, '活动解锁：时间前进应解锁');
 check(isNewActivity(100, 100), false, '活动解锁：时间相等不触发');
 check(isNewActivity(50, 100), false, '活动解锁：时间回退不触发');

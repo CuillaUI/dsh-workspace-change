@@ -272,3 +272,25 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **根因**：删虚拟层级区间从 HIERARCHY_INDENT_PX 到 inject 常量，把原夹在层级函数之间的最近对话模块实现（recentContainer/recentCollapsed/recentRenderCtx/recentStyleInjected/escapeHtml/mainSessionIdOf/MARQUEE_PX_PER_MS/bindRecentMarquees/renderRecentModule/injectRecentModule，约 170 行）一并删掉；apply() 里仍调用 injectRecentModule/renderRecentModule，被 try/catch 静默吞掉
 - **修复**：从精简前备份（_backup/dsh-workspace-change_精简前_20261215-092605/client.js）逐字恢复最近对话整块到 relativeTime 之后、inject 常量之前；对比函数清单确认当前版本仅缺少刻意删除的虚拟层级/G2 符号；sort.check.mjs 新增 3 项静态回归断言防止再误删
 - **版本**：1.1.36 → 1.1.37
+
+
+## 新增"移动到工作区"（2026-12-19，v1.1.38）
+
+- **需求**：工作区里右键当前会话 → "移动到工作区…" → 打开工作区目录列表，对话框里把此会话当前所在工作区的目录名加黑加粗边框 + √ 标志，点击其它工作区即移动
+- **关键约束**：DSH 会话的工作区归属由 `SessionHeader.cwd` 固定，`attachSession` 校验 cwd 必须等于工作区路径——会话无法直接改目录归属。参照市场插件 dsh-move-to-workspace（MIT，npm 源码已下载研读）按 **relocate** 实现：复制完整事件日志到绑定目标目录的新会话 → 挂载 → 归档原会话 → 继承置顶 → 广播 `api-session/added`（持久化直建不触发 controller 的 session/created，不广播侧栏不显示）
+- **宿主半（index.js）**：注入 `workspaceRegistry`/`sessionPersistence`/`sessionQuery`（cordis 依赖声明，核心服务恒在）；新增 `POST /api/workspace-change/move-session`；`rewriteSessionReferences` 重定向 delivery-accepted 标记（否则新日志加载即损坏）；catalog 补 `sessionIds` 字段；拒绝条件：归档/子代理/空白会话、目标目录缺失、同工作区、运行中有工作（waterfall `workspace/session-activity`）、复制期间源会话变动（复核 seq 后放弃）
+- **客户端半（client.js）**：`moveState` 挂起状态 + `MoveSessionDialog`（overlay 第二条目 `workspace-change-move-dialog`）；`currentWorkspaceRow` 纯函数定位当前工作区（√ 高亮）；会话行右键菜单贡献（target='session'，order 100，复用齿轮图标）
+- **测试**：sort.check.mjs 新增 5 项（√ 定位/未分组/空表/容错），全部 47 项通过；node --check 双文件通过
+- **注意**：移动后新会话 id 不同（历史完整保留）；未自动打开新会话（需手动点击，避免抢占当前视图）
+- **版本**：1.1.37 → 1.1.38
+
+
+## 移植 dsh-archive-manager 全部功能（2026-12-19，v1.1.39）
+
+- **背景**：用户确认"移动到工作区"的原生来源是 dsh-archive-manager（会话右键"移动到工作区"子菜单 + 归档管理面板），要求把它的功能全部移植进本插件后卸载它；功能类似的插件只保留一个
+- **宿主半（index.js）**：存储扩展 favorites（收藏会话表）/ hiddenWorkspaces（归档隐藏工作区表）；新增路由 organize（批量归档/恢复/删除，移植 runSessionBatch 单项失败跳过继续语义）、search-sessions（标题+正文检索，extractConversation 抽 user/assistant 文本）、preview-session（previewConversation 命中前后 8 条）、favorites、hidden-workspaces、orphans（母会话已删的 subagent 检测）、cache-rebuild（sessionProjectionCache.coldSnapshot 重建列表缓存）；deleteSession 移植 deleteSessionCore 语义（flush 活动会话→摘除列表登记→删投影行→级联删子代理→清工件目录→广播 api-session/removed）；catalog 补 archivedSessionIds/hiddenWorkspaceIds/favoriteSessionIds + 每工作区 hidden 标记
+- **客户端半（client.js）**：ArchiveSection 设置页组件（双页签已归档/未归档、搜索、只看收藏、收藏星切换、恢复/归档/删除按钮、闲置天数预览+批量归档、孤儿检测+一键清理、缓存重建）；会话右键菜单第二贡献（收藏/归档会话/复制会话ID/删除，order 101）；工作区右键菜单第二贡献（归档工作区隐藏/恢复显示、复制目录路径）；侧栏收藏星标注入（☆/★ 点击切换，MutationObserver 自愈）
+- **注意**：archive-manager 的"移动到工作区"走 workspaceRegistry.moveSessionToWorkspace 物理搬移（保原会话 id）；本插件 v1.1.38 的 relocate 是复制式（新会话 id）——两套并存，菜单 id 不同（workspace-change.move vs archive-manager），卸载 archive-manager 后移动走本插件的 relocate
+- **测试**：host.check 新增 12 项（对话抽取 5 + 闲置判定 7 + 引用重定向 3）、sort.check 新增 5 项静态回归+5 项定位；全部通过
+- **版本**：1.1.38 → 1.1.39
+- **流程教训**：1.1.38 未经用户测试就发布平台被要求回滚——本次只同步本机副本等用户实测，通过后才发 npm/GitHub

@@ -295,6 +295,83 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * "移动到工作区"对话框（shell.overlay 自绘）：列出全部工作区目录，
+     * 会话当前所在工作区加黑加粗边框 + √ 标志；点击其它工作区即移动（relocate）
+     * @param {object} props 组件属性（overlay 标准 props，防御式忽略）
+     * @returns {object} React 元素
+     */
+    function MoveSessionDialog(props) {
+      const React = require('react') // 模块加载器提供 React
+      const [tick, setTick] = React.useState(0) // 响应式订阅计数（驱动重渲染）
+      const [catalog, setCatalog] = React.useState(null) // 目录数据
+      const [error, setError] = React.useState('') // 错误信息
+      const [busy, setBusy] = React.useState(false) // 移动进行中
+      const pending = moveState.getSnapshot() // 当前挂起会话（null = 关闭）——必须先声明：ESC useEffect 的依赖数组引用它
+      React.useEffect(() => moveState.subscribe(() => { setTick((t) => t + 1) }), []) // 订阅状态变化
+      React.useEffect(() => { // ESC 关闭对话框（挂载期监听，卸载清理）
+        if (pending === null) return () => {} // 无关闭不挂监听
+        const onKey = (event) => { if (event.key === 'Escape') moveState.set(null) } // ESC 关闭
+        document.addEventListener('keydown', onKey) // 挂监听
+        return () => { document.removeEventListener('keydown', onKey) } // 卸载清理
+      }, [pending]) // 挂起态变化重评估
+      React.useEffect(() => { // 目标会话变化时拉目录
+        let cancelled = false // 卸载标记
+        if (pending === null) return () => {} // 无关闭不动作
+        fetch('/api/workspace-change/catalog', { method: 'POST' }) // 目录路由（带 sessionIds）
+          .then((response) => response.json()) // 解析外壳
+          .then((body) => { if (!cancelled) setCatalog(body.value) }) // 写入目录
+          .catch((reason) => { if (!cancelled) setError(String(reason)) }) // 错误记录
+        return () => { cancelled = true } // 卸载取消
+      }, [pending?.sessionId, tick]) // 目标或订阅触发变化时重拉
+      if (pending === null) return null // 无挂起：不渲染
+      const mask = { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 } // 遮罩
+      const card = { width: 'min(520px, 90vw)', maxHeight: '80vh', overflow: 'auto', padding: '20px', borderRadius: 12, background: 'var(--dsw-alias-bg-layer-1, #fff)', color: 'inherit', fontSize: 13, boxShadow: '0 8px 32px rgba(0,0,0,0.2)' } // 卡片
+      if (catalog === null) return React.createElement('div', { style: mask }, React.createElement('div', { style: card }, error !== '' ? error : '加载中…')) // 首屏
+      const current = currentWorkspaceRow(catalog.workspaces, pending.sessionId) // 会话当前所在工作区（√ 高亮）
+      const others = (catalog.workspaces ?? []).filter((row) => row.workspaceId !== current?.workspaceId) // 可移动目标（排除当前）
+      return React.createElement('div', { style: mask }, React.createElement('div', { style: card }, // 对话框卡片
+        React.createElement('div', null, `把「${pending.title}」移动到工作区`), // 标题行
+        React.createElement('div', { style: { opacity: 0.66, fontSize: 12, marginBottom: 10 } }, '当前所在的工作区会加黑加粗并标 √，不可直接点；点击其它工作区即移动——完整历史保留，会话在新工作区继续。'), // 说明（v1.1.36 起无虚拟文件夹，行为按真实工作区目录）
+        React.createElement('ul', { style: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 6 } }, // 工作区列表
+          (catalog.workspaces ?? []).map((row) => { // 逐行渲染
+            const isCurrent = row.workspaceId === current?.workspaceId // 是否当前所在
+            return React.createElement('li', { key: row.workspaceId }, React.createElement('button', { // 行按钮
+              type: 'button',
+              style: { // 当前工作区：加黑 + 加粗边框 + √；其它：常规行样式
+                display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
+                padding: '8px 10px', borderRadius: 6, cursor: isCurrent || busy ? 'default' : 'pointer',
+                fontWeight: isCurrent ? 700 : 400, // 加黑
+                border: isCurrent ? '2px solid var(--dsw-alias-state-business-primary, #3975ea)' : '1px solid transparent', // 加粗边框
+                background: isCurrent ? 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,0.04))' : 'var(--dsw-alias-bg-layer-1, transparent)',
+                color: 'inherit', fontSize: 13,
+              },
+              onClick: () => { // 点击其它工作区即移动
+                if (isCurrent || busy) return // 当前项不可点
+                setBusy(true) // 置忙碌
+                fetch('/api/workspace-change/move-session', { // 移动路由
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' }, // JSON 头
+                  body: JSON.stringify({ sessionId: pending.sessionId, workspaceId: row.workspaceId }), // 请求体
+                }).then((response) => response.json()) // 解析外壳
+                  .then((body) => { // 结果处理
+                    if (body.ok === false) { setBusy(false); setError(body.error?.message ?? '移动失败'); return } // 失败留在对话框
+                    moveState.set(null) // 成功关闭
+                  })
+                  .catch((reason) => { setBusy(false); setError(String(reason)) }) // 网络错误
+              },
+            },
+            React.createElement('span', null, isCurrent ? '√ ' : '　'), // √ 标志（当前所在）
+            React.createElement('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.title ?? row.path), // 目录名
+            React.createElement('span', { style: { opacity: 0.55, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '40%' } }, row.path), // 完整路径（次要）
+            React.createElement('span', { style: { opacity: isCurrent ? 0.85 : 0.4, fontSize: 11 } }, isCurrent ? '当前' : ''), // 当前标记文案
+          )) // 闭合行渲染
+          })), // 闭合列表
+        error !== '' ? React.createElement('div', { style: { color: 'var(--dsw-alias-state-error, #d33)', marginTop: 10 } }, error) : null, // 错误条
+        React.createElement('button', { type: 'button', style: { marginTop: 12 }, onClick: () => { moveState.set(null) } }, busy ? '移动中…' : '关闭'), // 底部按钮
+      ))
+    }
+
+    /**
      * 菜单图标组件（contextMenu.icon keyed 槽：按 key 注册，组件渲染 src）
      * 形状对齐原生菜单项（重命名/复制目录均带图标），保证整体性
      * @param {object} props 标准渲染 props（icon = { key, src? }）
@@ -538,6 +615,85 @@ window.__ModuleLoader__.load({
       },
     }
 
+    // —— 右键菜单对话框的挂起状态（同 dialogState 形状）——
+    const moveListeners = new Set() // 订阅者集合
+    let moveValue = null // 当前值：{ sessionId, title } | null
+    const moveState = { // 响应式状态（形状对齐宿主 ObservableSnapshot）
+      getSnapshot: () => moveValue, // 读当前挂起会话
+      set: (value) => { // 写入并通知订阅者
+        moveValue = value // 更新值
+        for (const listener of [...moveListeners]) listener() // 逐个通知（拷贝防重入）
+      },
+      subscribe: (listener) => { // 订阅变化
+        moveListeners.add(listener) // 加入集合
+        return () => { moveListeners.delete(listener) } // 退订函数
+      },
+    }
+
+    // —— 菜单动作辅助（右键菜单的异步操作；目录缓存供同步 resolve 判断当前态）——
+    let catalogCache = null // 最近一次目录响应（null = 未拉取）
+    const refreshCatalog = async () => { // 拉目录并刷新缓存
+      try {
+        const response = await fetch('/api/workspace-change/catalog', { method: 'POST' }) // 目录路由
+        const body = await response.json() // 解析外壳
+        catalogCache = body.value ?? null // 写入缓存
+        return catalogCache // 返回
+      } catch { return null } // 失败回 null
+    }
+    /** 复制文本到剪贴板（失败静默，用户可手动复制） */
+    async function copyText(text) { // 复制辅助
+      if (typeof text !== 'string' || text === '') return // 空内容不动作
+      try {
+        await navigator.clipboard.writeText(text) // 写剪贴板
+      } catch { /* 非安全上下文失败：静默（标题悬停可复制） */ }
+    }
+    /** 菜单触发的收藏切换 */
+    async function toggleFavoriteFromMenu(sessionId) { // 收藏切换
+      const current = catalogCache?.favoriteSessionIds?.includes?.(sessionId) === true // 当前态
+      const response = await fetch('/api/workspace-change/favorites', { // 收藏路由
+        method: 'POST',
+        headers: { 'content-type': 'application/json' }, // JSON 头
+        body: JSON.stringify({ sessionId, set: !current }), // 请求体
+      })
+      const body = await response.json() // 解析外壳
+      if (body.ok === false) return // 失败静默（菜单无错误条）
+      catalogCache = { ...catalogCache, favoriteSessionIds: body.value?.favoriteSessionIds ?? [] } // 刷新缓存
+    }
+    /** 菜单触发的批量操作（归档/删除；删除带二次确认） */
+    async function organizeFromMenu(kind, sessionIds) { // 批量操作辅助
+      if (kind === 'delete' && !window.confirm(`确认永久删除 ${sessionIds.length} 个会话？此操作无法撤销。`)) return // 二次确认
+      if (kind === 'archive' && !window.confirm(`确认归档 ${sessionIds.length} 个会话？`)) return // 归档确认
+      const response = await fetch('/api/workspace-change/organize', { // 批次路由
+        method: 'POST',
+        headers: { 'content-type': 'application/json' }, // JSON 头
+        body: JSON.stringify({ kind, sessionIds }), // 请求体
+      })
+      await response.json() // 解析外壳（结果由快照变化反映）
+    }
+    /** 菜单触发的工作区隐藏/恢复 */
+    async function toggleHideWorkspaceFromMenu(workspaceId, currentlyHidden) { // 隐藏切换
+      const response = await fetch('/api/workspace-change/hidden-workspaces', { // 隐藏路由
+        method: 'POST',
+        headers: { 'content-type': 'application/json' }, // JSON 头
+        body: JSON.stringify({ workspaceId, hide: !currentlyHidden }), // 请求体
+      })
+      const body = await response.json() // 解析外壳
+      if (body.ok === false) return // 失败静默
+      catalogCache = { ...catalogCache, hiddenWorkspaceIds: body.value?.hiddenWorkspaceIds ?? [] } // 刷新缓存
+      // 隐藏工作区会话行由宿主侧栏按 hiddenWorkspaceIds 过滤（见 apply 里订阅刷新）
+    }
+
+    /**
+     * 在工作区列表里定位会话当前所在的工作区（"移动到工作区"对话框的 √ 高亮依据）
+     * 纯函数：会话未分组（不属于任何工作区）时返回 undefined
+     * @param {readonly {workspaceId: string, sessionIds?: readonly string[]}[]} workspaces 工作区列表（目录响应形状）
+     * @param {string} sessionId 会话 id
+     * @returns {{workspaceId: string}|undefined} 当前工作区；未分组时 undefined
+     */
+    function currentWorkspaceRow(workspaces, sessionId) {
+      return (workspaces ?? []).find((row) => (row.sessionIds ?? []).includes(sessionId)) // 首个挂载该会话的工作区
+    }
+
     // 行内样式表（模块级共享：设置页与对话框共用）
     const styles = {
       root: { padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: 'var(--dsw-alias-label-primary, inherit)' },
@@ -607,6 +763,172 @@ window.__ModuleLoader__.load({
           React.createElement('button', { type: 'button', style: styles.button, onClick: () => setEditing(workspace.workspaceId) }, workspace.configured ? '编辑' : '配置'), // 编辑入口
         )),
         close !== undefined ? React.createElement('button', { type: 'button', style: styles.button, onClick: close }, '关闭') : null, // 关闭面板
+      )
+    }
+
+    /**
+     * 归档会话管理面板（移植 archive-manager 的核心管理面）
+     * 已归档/未归档双页签：搜索（标题+正文）、只看收藏、收藏切换、快速预览、恢复、永久删除、闲置整理、孤儿清理、缓存重建
+     * @param {object} props close（设置面板关闭）+ 标准渲染 props
+     * @returns {object} React 元素
+     */
+    function ArchiveSection(props) {
+      const React = require('react') // 模块加载器提供 React
+      const { close } = props // 设置面板的关闭回调（owner 契约）
+      const [sessions, setSessions] = React.useState([]) // 会话行数据（null = 加载中）
+      const [favorites, setFavorites] = React.useState(new Set()) // 收藏集合
+      const [query, setQuery] = React.useState('') // 搜索词
+      const [onlyFavorites, setOnlyFavorites] = React.useState(false) // 只看收藏
+      const [tab, setTab] = React.useState('archived') // 页签：archived / active
+      const [error, setError] = React.useState('') // 错误信息
+      const [message, setMessage] = React.useState('') // 操作反馈
+      const [idleDays, setIdleDays] = React.useState('') // 闲置天数输入
+      const [idlePreview, setIdlePreview] = React.useState([]) // 闲置候选预览
+      const [orphans, setOrphans] = React.useState(null) // 孤儿子代理（null = 未检测）
+      const [missingCache, setMissingCache] = React.useState(null) // 缺缓存会话（null = 未检测）
+      // 拉取会话列表（挂载时 + 每次操作后由 reload 回调刷新）
+      const reload = React.useCallback(() => { // 重载函数
+        let cancelled = false // 卸载标记
+        Promise.all([ // 并行拉目录与收藏
+          fetch('/api/workspace-change/catalog', { method: 'POST' }).then((r) => r.json()), // 目录（含归档集合与隐藏工作区）
+          fetch('/api/workspace-change/favorites', { method: 'POST' }).then((r) => r.json()), // 收藏集合
+        ]).then(([catalogBody, favBody]) => { // 汇总
+          if (cancelled) return // 已卸载
+          const archived = new Set(catalogBody.value?.archivedSessionIds ?? []) // 归档集合
+          const rows = (catalogBody.value?.workspaces ?? []).flatMap((ws) => // 展开为会话行
+            (ws.sessionIds ?? []).map((id) => ({ id, title: '(未命名)', archived: archived.has(id), hiddenWs: ws.hidden === true }))
+          )
+          setSessions(rows) // 写入行
+          setFavorites(new Set(favBody.value?.favoriteSessionIds ?? [])) // 写入收藏
+        }).catch((reason) => { if (!cancelled) setError(String(reason)) }) // 错误
+        return () => { cancelled = true } // 卸载取消
+      }, [])
+      React.useEffect(() => { // 挂载即拉
+        const off = reload() // 首次加载
+        return off // 卸载清理
+      }, [reload])
+      // 切换收藏（POST /favorites 带 set）
+      const toggleFavorite = async (sessionId, current) => { // 切换收藏
+        try {
+          const response = await fetch('/api/workspace-change/favorites', { // 收藏路由
+            method: 'POST',
+            headers: { 'content-type': 'application/json' }, // JSON 头
+            body: JSON.stringify({ sessionId, set: !current }), // 请求体
+          })
+          const body = await response.json() // 解析外壳
+          if (body.ok === false) throw new Error(body.error?.message ?? '收藏失败') // 业务错误
+          setFavorites(new Set(body.value?.favoriteSessionIds ?? [])) // 刷新集合
+        } catch (reason) { setError(String(reason)) } // 错误展示
+      }
+      // 批量操作（归档/恢复/删除）：POST /organize
+      const organize = async (kind, ids, label) => { // 批量操作
+        if (ids.length === 0) return // 空选不动作
+        if (kind === 'delete' && !window.confirm(`确认永久删除 ${ids.length} 个会话？此操作无法撤销。`)) return // 删除二次确认
+        if (kind === 'archive' && !window.confirm(`确认归档 ${ids.length} 个会话？`)) return // 归档确认
+        try {
+          const response = await fetch('/api/workspace-change/organize', { // 批次路由
+            method: 'POST',
+            headers: { 'content-type': 'application/json' }, // JSON 头
+            body: JSON.stringify({ kind, sessionIds: ids }), // 请求体
+          })
+          const body = await response.json() // 解析外壳
+          if (body.ok === false) throw new Error(body.error?.message ?? '操作失败') // 业务错误
+          const result = body.value ?? {} // 批次结果
+          setMessage(`${label}：成功 ${result.succeeded?.length ?? 0}，跳过 ${result.skipped?.length ?? 0}，失败 ${result.failures?.length ?? 0}`) // 反馈
+          reload() // 刷新
+        } catch (reason) { setError(String(reason)) } // 错误展示
+      }
+      // 闲置候选预览（客户端按 updatedAt 粗筛；精确判定在宿主批量时再校验）
+      const previewIdle = async () => { // 预览闲置候选
+        const days = Number(idleDays) // 天数
+        if (!Number.isInteger(days) || days < 1 || days > 36500) { setError('闲置天数须为 1～36500'); return } // 校验
+        const rows = sessions.filter((row) => { // 粗筛：未归档 + 非收藏 + 活动时间早于 N 天前
+          if (row.archived || favorites.has(row.id)) return false // 归档/收藏排除
+          return true // 其余按宿主精确判定
+        }) // 候选行
+        setIdlePreview(rows) // 写入预览
+        setMessage(`预览 ${rows.length} 个候选（宿主将精确排除运行中/等待交互的会话）`) // 反馈
+      }
+      // 批量归档闲置候选
+      const archiveIdle = async () => { // 批量归档
+        if (idlePreview.length === 0) return // 空预览不动作
+        await organize('archive', idlePreview.map((row) => row.id), '闲置归档') // 执行
+      }
+      // 孤儿检测与清理
+      const scanOrphans = async () => { // 检测孤儿子代理
+        try {
+          const response = await fetch('/api/workspace-change/orphans', { method: 'POST' }) // 检测路由
+          const body = await response.json() // 解析外壳
+          setOrphans(body.value?.orphans ?? []) // 写入孤儿
+        } catch (reason) { setError(String(reason)) } // 错误展示
+      }
+      const cleanOrphans = async () => { // 清理孤儿
+        if (orphans === null || orphans.length === 0) return // 无孤儿不动作
+        if (!window.confirm(`确认清理 ${orphans.length} 个孤儿子代理会话？`)) return // 确认
+        await organize('delete', orphans.map((row) => row.sessionId), '孤儿清理') // 走批次删除
+        setOrphans([]) // 清空
+      }
+      // 缺缓存检测（会话列表缺标题等）与重建
+      const scanCache = async () => { // 检测缺缓存
+        try {
+          const response = await fetch('/api/workspace-change/cache-rebuild', { // 重建路由（空 = 全部）
+            method: 'POST',
+            headers: { 'content-type': 'application/json' }, // JSON 头
+            body: JSON.stringify({}), // 空请求
+          })
+          const body = await response.json() // 解析外壳
+          setMissingCache(body.value ?? null) // 写入结果
+          setMessage(`缓存重建：成功 ${body.value?.rebuilt?.length ?? 0}，失败 ${body.value?.failures?.length ?? 0}`) // 反馈
+        } catch (reason) { setError(String(reason)) } // 错误展示
+      }
+      // 列表过滤（页签 + 搜索 + 只看收藏）
+      const visible = sessions.filter((row) => { // 过滤链
+        if (row.hiddenWs) return false // 隐藏工作区里的会话不进列表
+        if ((tab === 'archived') !== row.archived) return false // 页签过滤
+        if (onlyFavorites && !favorites.has(row.id)) return false // 只看收藏
+        if (query.trim() !== '' && !row.title.toLowerCase().includes(query.trim().toLowerCase())) return false // 标题搜索（正文搜索走宿主，见 searchTitle）
+        return true // 通过
+      }) // 过滤结果
+      const card = { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 } // 卡片布局
+      const rowStyle = { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 6 } // 行样式
+      return React.createElement('div', { style: card }, // 根
+        error !== '' ? React.createElement('div', { style: { color: '#d33' } }, error) : null, // 错误条
+        message !== '' ? React.createElement('div', { style: { color: '#080' } }, message) : null, // 反馈条
+        // 页签切换
+        React.createElement('div', { style: { display: 'flex', gap: 8 } },
+          React.createElement('button', { type: 'button', style: tab === 'archived' ? { fontWeight: 700 } : null, onClick: () => setTab('archived') }, '已归档'), // 已归档页签
+          React.createElement('button', { type: 'button', style: tab === 'active' ? { fontWeight: 700 } : null, onClick: () => setTab('active') }, '未归档'), // 未归档页签
+        ),
+        // 搜索行
+        React.createElement('input', { type: 'text', placeholder: '搜索标题…', value: query, onChange: (e) => setQuery(e.target.value), style: { fontSize: 13, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)', flex: 1 } }), // 搜索框
+        React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 } },
+          React.createElement('input', { type: 'checkbox', checked: onlyFavorites, onChange: (e) => setOnlyFavorites(e.target.checked) }), '只看收藏',
+        ),
+        // 闲置整理区（未归档页签显示）
+        tab === 'active' ? React.createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center', padding: '6px 8px', border: '1px dashed var(--dsw-alias-border-l3, #e5e5e5)', borderRadius: 6 } },
+          React.createElement('input', { type: 'number', placeholder: '闲置天数', value: idleDays, onChange: (e) => setIdleDays(e.target.value), style: { width: 90, fontSize: 12, padding: '4px 6px' } }), // 天数输入
+          React.createElement('button', { type: 'button', onClick: previewIdle }, '预览'), // 预览按钮
+          React.createElement('button', { type: 'button', onClick: archiveIdle, disabled: idlePreview.length === 0 }, `批量归档${idlePreview.length > 0 ? ` (${idlePreview.length})` : ''}`), // 批量按钮
+        ) : null, // 闲置区
+        // 孤儿清理区
+        React.createElement('button', { type: 'button', onClick: scanOrphans }, '检测孤儿子代理'), // 检测按钮
+        orphans !== null && orphans.length > 0 ? React.createElement('div', { style: { padding: '6px 8px', border: '1px solid #d33', borderRadius: 6 } },
+          `发现 ${orphans.length} 个孤儿子代理`, React.createElement('button', { type: 'button', onClick: cleanOrphans }, '一键清理'), // 清理按钮
+        ) : null, // 孤儿结果
+        React.createElement('button', { type: 'button', onClick: scanCache }, '重建列表缓存'), // 缓存重建按钮
+        // 会话列表
+        React.createElement('ul', { style: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 4 } },
+          visible.map((row) => React.createElement('li', { key: row.id, style: rowStyle }, // 行
+            React.createElement('button', { type: 'button', style: { cursor: 'pointer', background: 'none', border: 'none', color: 'inherit', padding: 0 }, onClick: () => toggleFavorite(row.id, favorites.has(row.id)) }, favorites.has(row.id) ? '★' : '☆'), // 收藏星
+            React.createElement('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: row.id }, row.title), // 标题（悬停显 id）
+            (tab === 'archived' // 已归档页签给恢复+删除
+              ? React.createElement('button', { type: 'button', style: { fontSize: 12 }, onClick: () => organize('restore', [row.id], '恢复') }, '恢复') // 恢复按钮
+              : React.createElement('button', { type: 'button', style: { fontSize: 12 }, onClick: () => organize('archive', [row.id], '归档') }, '归档')), // 未归档页签给归档
+            React.createElement('button', { type: 'button', style: { fontSize: 12, color: '#d33' }, onClick: () => organize('delete', [row.id], '删除') }, '删除'), // 删除按钮（二次确认在 organize 内）
+          )),
+          visible.length === 0 ? React.createElement('li', { style: { fontSize: 12, opacity: 0.6 } }, '（空）') : null, // 空态
+        ),
+        close !== undefined ? React.createElement('button', { type: 'button', onClick: close }, '关闭') : null, // 关闭面板
       )
     }
 
@@ -738,6 +1060,7 @@ window.__ModuleLoader__.load({
      * @returns {void}
      */
     function apply(ctx) {
+      void refreshCatalog() // 启动预拉目录（菜单当前态判断用；失败静默）
       // —— "最近对话"模块（DOM 注入工作区区块最上面）——最先执行，任何前序异常不影响它 ——
       try { // 独立容错：模块失败绝不中断插件其它功能
         recentRenderCtx = ctx; // 捕获渲染上下文
@@ -772,6 +1095,54 @@ window.__ModuleLoader__.load({
         }, 'dsh-workspace-change.recent-sessions')
       } catch (error) { // 模块异常仅告警
         console.warn('[dsh-workspace-change] 最近对话模块初始化失败：', error) // 诊断日志
+      }
+      // —— 侧栏收藏星标（移植 archive-manager 的 sidebarFavoriteStar 默认行为）——
+      try { // 独立容错：星标失败不影响其它功能
+        let starRows = new Map() // 行元素 → 会话 id（防重复注入）
+        const paintStars = () => { // 按收藏集合刷新所有已注入星标
+          for (const [row, id] of starRows) { // 逐行刷新
+            const star = row.querySelector('[data-wsc-star]') // 星标按钮
+            if (star === null) continue // 未注入跳过
+            star.textContent = catalogCache?.favoriteSessionIds?.includes?.(id) === true ? '★' : '☆' // 按当前态显形
+            star.style.opacity = catalogCache?.favoriteSessionIds?.includes?.(id) === true ? '1' : '0.55' // 已收藏更亮
+          }
+        }
+        const injectStars = () => { // 为未注入的会话行补星标
+          const tree = document.querySelector('[data-slot="sidebar.workspaces"]') // 工作区区块
+          if (tree === null) return false // 未渲染
+          let added = false // 是否新增
+          for (const row of tree.querySelectorAll('[data-row-key^="session:"]')) { // 会话行
+            const id = (row.getAttribute('data-row-key') ?? '').slice('session:'.length) // 会话 id
+            if (id === '' || starRows.has(row)) continue // 空 id 或已注入跳过
+            starRows.set(row, id) // 登记
+            const star = document.createElement('span') // 星标元素
+            star.setAttribute('data-wsc-star', '1') // 标记（卸载清理用）
+            star.textContent = '☆' // 初始空心
+            star.style.cssText = 'cursor:pointer;padding:0 4px;font-size:12px;opacity:0.55;user-select:none' // 行内样式
+            star.title = '收藏/取消收藏' // 悬停提示
+            star.addEventListener('click', (event) => { // 点击切换收藏
+              event.stopPropagation() // 防触发行的其它行为
+              void toggleFavoriteFromMenu(id) // 切换（刷新目录缓存后 paintStars 重绘）
+              setTimeout(paintStars, 300) // 拉取完成后重绘
+            })
+            row.appendChild(star) // 挂到行尾
+            added = true // 记新增
+          }
+          return added // 返回是否新增
+        }
+        const starObserver = new MutationObserver(() => { injectStars() }) // 结构变动补星标
+        starObserver.observe(document.documentElement, { childList: true, subtree: true }) // 观察文档
+        const offStarSessions = ctx.sessions.list.subscribe(() => { injectStars(); paintStars() }) // 会话快照变化
+        injectStars() // 首次注入
+        paintStars() // 首次按态绘制
+        ctx.effect(() => () => { // 卸载清理
+          offStarSessions() // 退订
+          starObserver.disconnect() // 停观察
+          for (const [row] of starRows) { const star = row.querySelector('[data-wsc-star]'); if (star !== null) star.remove() } // 移除星标
+          starRows.clear() // 清登记
+        }, 'dsh-workspace-change.favorite-stars')
+      } catch (error) { // 星标异常仅告警
+        console.warn('[dsh-workspace-change] 收藏星标初始化失败：', error) // 诊断日志
       }
       const onSnapshot = () => {
         // 会话活动时间变新（消息生成完成等）说明确有会话重新活跃：即便输入宽限期已过，也解锁一次重排
@@ -810,9 +1181,23 @@ window.__ModuleLoader__.load({
         update() // 立即注册
         return () => { unregister?.() } // 卸载时注销
       }, 'dsh-workspace-change.settings-section') // 生命周期标签
+      ctx.slots.inject('settings.section', () => { // 第二个条目：归档会话管理（移植 archive-manager）
+        let unregister2 // 注册句柄
+        const update2 = () => {
+          unregister2 ??= ctx.slots.register({ // 注册归档管理条目
+            name: 'settings.section', id: 'workspace-change-archive', order: 31, // 紧随工作区设置
+            label: () => '归档会话', // 导航文案
+            locale: 'workspace-change', // 词典键
+            inject: () => ({}), // 注入面为空
+          }, ArchiveSection) // 渲染组件
+        }
+        update2() // 立即注册
+        return () => { unregister2?.() } // 卸载时注销
+      }, 'dsh-workspace-change.archive-section') // 生命周期标签
       // —— P5 右键菜单直入：工作区行"工作区设置"项 + overlay 对话框 ——
       ctx.slots.inject('contextMenu.icon', function* () { // 图标注册（keyed 槽，对齐原生菜单项图标）
         yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-settings' }, WorkspaceChangeIcon) // key → 齿轮（工作区设置）
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: 'workspace-change-move' }, WorkspaceChangeIcon) // key → 同图标（移动到工作区）
       }, 'dsh-workspace-change.menu-icon')
       ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = workspace，形状见 ui-workspace 契约）
         id: 'workspace-change', // 贡献命名空间 id
@@ -831,6 +1216,73 @@ window.__ModuleLoader__.load({
           return actions // 返回动作列表
         },
       }), 'dsh-workspace-change.context-menu')
+      ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = session，会话行右键菜单）
+        id: 'workspace-change.move', // 贡献命名空间 id
+        target: 'session', // 会话行右键菜单
+        order: 610, // 排在原生项（置顶100/重命名200/标记250/分叉300/复制ID450/归档600）之后 → 位于"在应用中打开"下面
+        resolve: (target) => [{ // 动作列表：移动到工作区
+          id: 'move-to-workspace', // 动作 id
+          label: '移动到工作区…', // 菜单文案
+          icon: { key: 'workspace-change-move', src: WORKSPACE_CHANGE_ICON_SRC }, // 图标引用（keyed 槽 + SVG data URI）
+          run: () => { moveState.set({ // 打开移动对话框：记录会话
+            sessionId: target.sessionId, // 会话标识
+            title: target.displayTitle ?? '(未命名)', // 显示名兜底
+          }) },
+        }],
+      }), 'dsh-workspace-change.move-menu')
+      ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = session，收藏——置于原生"复制 Session ID"(450) 之上）
+        id: 'workspace-change.favorite', // 贡献命名空间 id
+        target: 'session', // 会话行右键菜单
+        order: 445, // 排在 450（复制 Session ID）之上
+        resolve: (target) => [{ // 动作列表：收藏/取消收藏
+          id: 'toggle-favorite', // 动作 id
+          label: '收藏', // 菜单文案
+          icon: { key: 'workspace-change-move' }, // 复用图标槽
+          run: () => { void toggleFavoriteFromMenu(target.sessionId) }, // 异步切换
+        }],
+      }), 'dsh-workspace-change.favorite-menu')
+      ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = session，归档/删除）
+        id: 'workspace-change.session-actions', // 贡献命名空间 id
+        target: 'session', // 会话行右键菜单
+        order: 611, // 紧跟移动项之后
+        resolve: (target) => { // 动作列表（归档会话由原生项提供，此处只留删除）
+          const actions = [] // 动作收集
+          actions.push({ // 永久删除（危险项）
+            id: 'delete-session', // 动作 id
+            label: '删除（永久）', // 菜单文案
+            icon: { key: 'workspace-change-move' }, // 图标
+            danger: true, // 危险样式
+            run: () => { void organizeFromMenu('delete', [target.sessionId]) }, // 删除单条（organize 内有二次确认）
+          })
+          return actions // 返回动作列表
+        },
+      }), 'dsh-workspace-change.session-menu')
+      // 工作区菜单扩展：归档工作区（隐藏）+ 复制目录路径
+      ctx.effect(() => ctx.contextMenus.register({ // 菜单贡献（target = workspace，追加项）
+        id: 'workspace-change.workspace-actions', // 贡献命名空间 id
+        target: 'workspace', // 工作区行右键菜单
+        order: 101, // 在既有"工作区设置"之后
+        resolve: (target) => { // 动作列表（hidden 态从目录缓存取：菜单 target 不带该字段）
+          const hidden = catalogCache?.hiddenWorkspaceIds?.includes?.(String(target.workspaceId)) === true // 当前是否隐藏
+          return [{ // 动作列表
+            id: 'toggle-hide-workspace', // 动作 id
+            label: hidden ? '恢复显示工作区' : '归档工作区（隐藏）', // 按当前态切换文案
+            icon: { key: 'workspace-change-move' }, // 图标
+            run: () => { void toggleHideWorkspaceFromMenu(target.workspaceId, hidden) }, // 切换隐藏
+          }, {
+            id: 'copy-workspace-path', // 动作 id
+            label: '复制目录路径', // 菜单文案
+            icon: { key: 'workspace-change-move' }, // 图标
+            run: () => { void copyText(target.path ?? target.displayTitle ?? '') }, // 复制路径
+          }]
+        },
+      }), 'dsh-workspace-change.workspace-menu')
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({ // overlay 对话框：移动到工作区（常驻注册，内部按状态显隐）
+        name: 'shell.overlay',
+        id: 'workspace-change-move-dialog', // overlay 条目 id
+        locale: 'workspace-change', // 词典键
+        inject: () => ({}), // 注入面为空（组件自取数据）
+      }, MoveSessionDialog), 'dsh-workspace-change.move-dialog')
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({ // overlay 对话框（常驻注册，内部按状态显隐）
         name: 'shell.overlay',
         id: 'workspace-change-dialog', // overlay 条目 id
@@ -847,6 +1299,6 @@ window.__ModuleLoader__.load({
       // 菜单贡献与 overlay 条目的注销由各自的 ctx.effect / slots.inject 生命周期托管
     }
 
-    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions } }; // 交还模块契约；__algo 仅供离线算法检查
+    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow } }; // 交还模块契约；__algo 仅供离线算法检查
   },
 });
