@@ -9,6 +9,8 @@ homepage: cuillaui.github.io
 
 # HANDOFF · 交接记录
 
+> **最新状态（1.1.44，2026-12-19）**：按 nano-coding 彻底精简 —— client.js 868 行（55KB）/ index.js 821 行（46KB），三套离线检查全绿；删除客户端从不调用的 search-sessions、preview-session 死接口与 extractConversation 等辅助；删根目录乱码旧副本、PLAN.md、docs/superpowers 旧设计文档。**注意**：DSH 桌面实际加载 `C:\Users\zuime\.dsh\profiles\desktop\node_modules\dsh-workspace-change`（file: 依赖是单独拷贝），改完源目录必须同步该副本并重启 DSH 才生效。详见 CHANGELOG.md 顶部。
+
 ## 一、项目目标一句话（v2 · 已回退 v3）
 
 工作区按创建时间倒序自动排列、组内会话按 updatedAt 倒序自动排列，并以一个统一设置面板整合工作区设置（核心：每工作区会话默认设置）；本机已装三插件**保留安装、长期共存**（v3 的"完整纳入+卸载"约束已于 2026-12-07 撤销）。
@@ -294,3 +296,27 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **测试**：host.check 新增 12 项（对话抽取 5 + 闲置判定 7 + 引用重定向 3）、sort.check 新增 5 项静态回归+5 项定位；全部通过
 - **版本**：1.1.38 → 1.1.39
 - **流程教训**：1.1.38 未经用户测试就发布平台被要求回滚——本次只同步本机副本等用户实测，通过后才发 npm/GitHub
+
+## 修复对话框徽章观察器自激致界面无法点击（2026-12-19，v1.1.42）
+
+- **现象**：用户改完 1.1.41（对话框徽章会话 id 改从 DOM 拿）后重启 DSH，界面完全无法点击
+- **根因**：composerObserver 观察 documentElement 全域（childList+subtree+attributes），回调里徽章还在时无条件调用 renderComposerBadge；render 无条件写 `composerBadgePath.textContent = dir`——textContent 赋值替换文本节点 → 产生 childList 记录 → 观察器再触发 → 再写，微任务级无限重绘占满主线程（v1.1.17 事故同款：观察器回调同步写 DOM）
+- **修复**：render 写 DOM 前先比对（hidden/路径文本/title 与目标一致则零写入返回）；hidden 分支仅状态变化时写；循环第二轮自然收敛
+- **教训（已两次踩坑）**：全局 MutationObserver 的回调路径上，任何渲染函数都必须"比对后再写"；无条件的 textContent/title/className 写入都会自我触发。sort.check.mjs 已加 2 项静态回归（守卫存在 + 守卫在写入之前）
+- **版本**：1.1.41 → 1.1.42（双副本同步）
+
+## 修复对话框徽章观察器自激致界面无法点击（2026-12-19，v1.1.42）
+
+- **现象**：用户改完 1.1.41（对话框徽章会话 id 改从 DOM 拿）后重启 DSH，界面完全无法点击
+- **根因**：composerObserver 观察 documentElement 全域（childList+subtree+attributes），回调里徽章还在时无条件调用 renderComposerBadge；render 无条件写 `composerBadgePath.textContent = dir`——textContent 赋值替换文本节点 → 产生 childList 记录 → 观察器再触发 → 再写，微任务级无限重绘占满主线程（v1.1.17 事故同款：观察器回调同步写 DOM）
+- **修复**：render 写 DOM 前先比对（hidden/路径文本/title 与目标一致则零写入返回）；hidden 分支仅状态变化时写；循环第二轮自然收敛
+- **教训（已两次踩坑）**：全局 MutationObserver 的回调路径上，任何渲染函数都必须"比对后再写"；无条件的 textContent/title/className 写入都会自我触发。sort.check.mjs 已加 2 项静态回归（守卫存在 + 守卫在写入之前）
+- **版本**：1.1.41 → 1.1.42（双副本同步）
+
+## 徽章路径点击打开本地目录（2026-12-19，v1.1.43）
+
+- **需求**：对话框徽章显示的工作区路径点击后直接打开本地对应目录
+- **实现**：宿主半新增 `POST /api/workspace-change/open-path`——canonical 键（normalizePathKey）匹配 workspaceRegistry 已注册工作区目录（**安全边界：只放行注册目录，防任意路径被打开**）、stat 确认存在后按平台 `explorer.exe`/`open`/`xdg-open` spawn 脱离启动（explorer 成功也常返回非零退出码，故不检查退出码）
+- **客户端**：路径 span `cursor:pointer` + 徽章 hover 下划线（style 变化被观察器 attributeFilter 过滤，不会触发自激）；点击 fetch 路由传 `composerBadgeDir`（render 时记录的当前目录，空目录不响应）
+- **测试**：sort.check.mjs 新增 4 项静态回归；版本 1.1.42 → 1.1.43（双副本同步）
+

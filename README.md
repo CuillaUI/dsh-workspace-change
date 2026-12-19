@@ -61,6 +61,11 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 - 移动 = **完整历史迁移**：DSH 会话的目录在创建时固定，插件把整段对话复制到目标工作区的新会话（新会话 id，历史与标题完整保留），原会话归档；目标目录与会话起始目录相同时直接挂载不复制
 - 运行中会话、子代理会话、空白会话、归档会话不可移动；移动后侧栏立即出现新会话（无需刷新）
 
+### 工作区目录徽章
+
+- **输入框顶部**：显示当前会话所属工作区目录（`📄 路径`，超宽省略，悬停看全路径，点击用系统文件管理器打开该目录）；切换会话实时更新
+- **每轮回复图标行**：附带当前会话工作区目录徽章（超宽省略）
+
 ## 安装
 
 需要 DSH `>=0.2.2-rc.5 <0.4.0-0`（Web UI + 插件支持）。
@@ -97,8 +102,8 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 
 | 文件 | 职责 |
 |------|------|
-| `index.js` | 宿主半：JSON 存储（原子落盘）、`/api/workspace-change/{catalog,save,load-models}` 路由、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型 |
-| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、settings.section 设置页、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、最近对话模块 |
+| `index.js` | 宿主半：JSON 存储（内存缓存 + 串行原子落盘）、`/api/workspace-change/*` 路由（catalog/save/load-models/move-session/organize/favorites/hidden-workspaces/orphans/cache-rebuild/open-path）、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型、归档批次/孤儿检测/缓存重建 |
+| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、最近对话模块、settings.section 设置页（工作区设置 / 归档会话）、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、收藏星标、工作区路径徽章 |
 | `cordis.patch.yml` | bundle patch（profile 插件树插入） |
 | `test/` | 离线检查（工作区排序、宿主半、包元数据） |
 
