@@ -135,18 +135,47 @@ export function rewriteSessionReferences(events, sourceSessionId, targetSessionI
   });
 }
 
+/**
+ * 从事件日志折叠列表摘要投影：title（最后一个 session/title）与 sessionListMetadata（blank/lastPromptAt）
+ * 宿主 rc.5 无 coldSnapshot 时，复制出的冷会话没有投影缓存行；广播摘要带上它们，客户端列表行才能立刻显示会话名
+ * @param {readonly unknown[]} events 新会话的事件日志
+ * @returns {{kind: 'cached', asOfSeq: number, values: {title?: string, sessionListMetadata: {blank: boolean, lastPromptAt: number|null}}}} 列表摘要投影块
+ */
+export function summaryProjectionsOf(events) {
+  let title = null; // 最新标题文本（最后一条 session/title 生效，与宿主 title 投影同规则）
+  let lastPromptAt = 0; // 最近人类提示时间
+  let blank = true; // 是否尚未开始过一轮
+  let maxSeq = 0; // 最大事件序号（asOfSeq 水位）
+  for (const event of events ?? []) { // 逐事件折叠
+    if (event === null || typeof event !== 'object') continue; // 坏事件跳过
+    if (typeof event.seq === 'number' && event.seq > maxSeq) maxSeq = event.seq; // 记录最大序号
+    if (event.type === 'turn/start') blank = false; // 有回合即非空白
+    if (event.type === 'user/message' && event.data?.source?.kind === 'user' && typeof event.time === 'number') {
+      lastPromptAt = Math.max(lastPromptAt, event.time); // 最近人类消息时间
+    }
+    if (event.type === 'session/title' && typeof event.data?.title === 'string') title = event.data.title; // 最新标题
+  }
+  const values = { sessionListMetadata: { blank, lastPromptAt: lastPromptAt > 0 ? lastPromptAt : null } }; // 列表元数据投影
+  if (title !== null) values.title = title; // 有标题才带 title 键
+  return { kind: 'cached', asOfSeq: maxSeq, values }; // cached 块：客户端 applyCached 直接落值
+}
+
 /** 向客户端广播新会话（绕过持久化创建的会话不会触发 controller 的 session/created） */
 function announceMovedSession(ctx, copy) {
   try {
     const last = copy.events.at(-1);
-    const lastPromptAt = copy.projections?.values?.sessionListMetadata?.lastPromptAt ?? 0;
+    // 宿主无 coldSnapshot（0.3.0-rc.5 已移除）时从事件本地折叠 title/sessionListMetadata，供客户端列表立即显示会话名
+    const projections = copy.projections !== undefined
+      ? { kind: 'cached', asOfSeq: copy.projections.asOfSeq, values: copy.projections.values }
+      : summaryProjectionsOf(copy.events);
+    const lastPromptAt = projections.values?.sessionListMetadata?.lastPromptAt ?? 0;
     ctx.emit('api-session/added', {
       sessionId: copy.sessionId,
       updatedAt: Math.max(copy.header.createdAt, Number(lastPromptAt) || 0, last?.time ?? 0),
       agentAvailable: false, formatStatus: 'current', running: false, blank: false, cwd: copy.header.cwd,
       ...(copy.header.parentSession === undefined ? {} : { parentSessionId: copy.header.parentSession }),
       ...(copy.header.origin === undefined ? {} : { origin: copy.header.origin }),
-      ...(copy.projections === undefined ? {} : { projections: { kind: 'cached', asOfSeq: copy.projections.asOfSeq, values: copy.projections.values } }),
+      projections,
     });
   } catch { /* 广播失败不影响移动结果 */ }
 }

@@ -4,7 +4,7 @@
  */
 import {
   normalizePathKey, normalizeModel, normalizeRequestedSettings, normalizeStore,
-  mayApplyValue, idleArchiveCandidate, rewriteSessionReferences,
+  mayApplyValue, idleArchiveCandidate, rewriteSessionReferences, summaryProjectionsOf,
 } from '../index.js';
 
 let failed = 0;
@@ -89,6 +89,22 @@ const log = [
 check(rewriteSessionReferences(log, 'old-1', 'new-1')[0], { type: 'session-log-deepseek/delivery-accepted', data: { sessionId: 'new-1' } }, '源标记重定向到新会话');
 check(rewriteSessionReferences(log, 'old-1', 'new-1')[1].data.sessionId, 'other', '他会话标记不动');
 check(rewriteSessionReferences(log, 'old-1', 'new-1')[2].type, 'user/message', '普通事件不动');
+
+// —— 列表摘要投影（移动后客户端列表立即显示会话名） ——
+const proj = summaryProjectionsOf([
+  { type: 'turn/start', seq: 5, time: 100 },
+  { type: 'user/message', seq: 9, time: 200, data: { source: { kind: 'user' } } },
+  { type: 'session/title', seq: 12, time: 300, data: { title: '旧标题' } },
+  { type: 'session/title', seq: 20, time: 400, data: { title: '新标题' } },
+  { type: 'user/message', seq: 21, time: 500, data: { source: { kind: 'system' } } },
+]);
+check(proj.kind, 'cached', '列表投影 kind=cached');
+check(proj.asOfSeq, 21, '列表投影水位=最大 seq');
+check(proj.values.title, '新标题', '列表投影取最后一条 session/title');
+check(proj.values.sessionListMetadata, { blank: false, lastPromptAt: 200 }, '列表元数据 blank=false + 最近人类提示时间');
+const emptyProj = summaryProjectionsOf([]);
+check(emptyProj.values.title, undefined, '无标题事件不带 title 键');
+check(emptyProj.values.sessionListMetadata, { blank: true, lastPromptAt: null }, '空日志：blank=true/lastPromptAt=null');
 
 if (failed > 0) process.exit(1);
 console.log('宿主半离线检查全部通过');

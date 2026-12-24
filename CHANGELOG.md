@@ -9,6 +9,18 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-24 09:05(北京时间) 修复移动会话后新会话在侧栏显示“未命名”、需手动点一下才显示名字：0.3.0-rc.5 的会话列表标题来自投影 `title`（`session/title` 事件折叠），而客户端列表只认 `api-session/added` 广播里的 `projections`；宿主 rc.5 已无 `coldSnapshot`，旧 `copy.projections` 恒为 undefined，我们广播的新会话摘要不带 projections → 侧栏取不到 title 显示“未命名”，点开会话加载投影后才恢复。新增 `summaryProjectionsOf(events)`（导出）：从复制后的日志折叠 `{kind:'cached', values:{title?, sessionListMetadata:{blank,lastPromptAt}}}`；`announceMovedSession` 在无 `copy.projections` 时用它兜底并随 `api-session/added` 一起广播，`updatedAt` 也改用折叠出的 `lastPromptAt`；客户端收到后 `applyCached` 直接落 title，侧栏立即显示会话名。host.check 新增 6 项用例（cached/水位/取最后一条标题/元数据/无标题不带键/空日志）；版本 1.1.49 → 1.1.50
+
+2026-12-24 08:26(北京时间) 修复「移动到工作区」选择目标后一直卡在“移动中”、没有下文：实查 08:02 的失败现场——宿主侧其实已完成移动（08:02:58 新会话复制落盘并挂到 Clash Verge 工作区，源会话也已在归档集），但客户端只等 move-session 的 HTTP 响应，响应一旦迟迟不到或丢失，对话框就永远停在 busy 的“移动中”，用户不知道结果。修复：点击工作区行后同时启动 3 组保险——① 每 1.5 秒轮询 `/api/workspace-change/catalog` 作兜底判定：源会话进入 `archivedSessionIds`（=归档成功）或目标工作区出现新的会话 id（=副本已挂载）即判成功并自动关对话框；② 15 秒仍无结果时在对话框内提示“宿主响应较慢，仍在后台处理：成功会自动关闭，也可点关闭稍后刷新查看”，不再只显示“移动中”无说明；③ `settled` 去重守卫保证成功/失败只收尾一次，轮询与超时定时器在收尾、关对话框、组件卸载时全部清理；打开对话框时重置 error/busy；测试新增 4 项静态回归（轮询 ref / 归档成功信号 / 超时提示 / 去重守卫）；版本 1.1.48 → 1.1.49
+
+2026-12-24 06:55(北京时间) 修复「移动到工作区」目录树撑破对话框、看不到下方目录：1.1.47 为容纳 hover 放大把对话框外层设为 overflow:visible，导致 46 行目录撑破高度且失去滚动。改为外层 overflow:hidden + 目录列表自带独立滚动区（overflow-y:auto、max-height:min(58vh,560px)、细滚动条可见、带内边距防放大裁切），支持鼠标滚轮和拖动滚动条浏览全部目录，保留 hover 黑框放大与折叠/展开；测试补 5 项滚动回归；版本 1.1.47 → 1.1.48
+
+2026-12-24 06:50(北京时间) 「移动到工作区」目录行加鼠标悬停效果：注入一次性 CSS（作用域 data-dsh-wsc-move-dialog），指向可选目录时黑框（2px #111）+ 轻微放大（scale 1.03、字号 14px、阴影）+ 120ms 过渡，当前所在工作区不触发 hover；对话框容器 overflow:visible 防放大被裁切；测试补 5 项静态回归；版本 1.1.46 → 1.1.47
+
+2026-12-24 06:45(北京时间) 「移动到工作区」目录树支持收起/展开：有子目录的工作区行前加 ▾/▸ 折叠箭头，点击只切换子树显示（stopPropagation 不触发移动），点行主体仍执行移动；每次打开对话框默认全部展开，折叠状态仅在本次对话框内有效。orderedWorkspaceTree 补 hasChildren 标记，新增 visibleWorkspaceTree 纯函数按折叠集合过滤整棵子树；测试补 6 项折叠用例，真实 46 工作区核验（收起 agent-skill 后 46→34 行）；版本 1.1.45 → 1.1.46
+
+2026-12-24 06:15(北京时间) 修复「移动到工作区」对话框不显示二级/三级目录层级：原实现对 catalog.workspaces 全部拍平为同样式单行，深层子目录混在一级目录里看不出父子关系。新增 orderedWorkspaceTree/ancestorKeys 纯函数——按磁盘路径把工作区挂到最近的已注册父工作区下，子目录紧跟父目录并带缩进（└ 标记 + padding-left），对话框改用树形呈现（保留 √ 当前标记、点击移动、ESC 关闭）；真实 46 个工作区核验：agent-skill 下 12 个子目录、git-update 下 1 个、Windows System 下 2 个均正确缩进；测试补 8 项层级用例；版本 1.1.44 → 1.1.45
+
 2026-12-19 16:55(北京时间) 彻底精简（nano-coding 重构，功能与对外契约不变）：client.js 1452→868 行（101KB→55KB）、index.js 1470→821 行（79KB→46KB）。客户端：`h = React.createElement` 别名压缩样板、`api()` 统一 POST+解包+抛错、`signal()`/`useSignal()` 合并 dialogState/moveState 两套响应式状态、`slot()`/`menu()` 表驱动注册去掉重复样板、遮罩/卡片/行内样式提为共享常量，最近对话/收藏星标/徽章保留原行为。宿主：`warn` 统一告警、`isObject` 形状助手、删除客户端从不调用的 `search-sessions`/`preview-session` 两个死接口及 extractConversation/findLoweredTextRange/findContentMatch/previewConversation 辅助（同步删 host.check 对应用例）、organizeSessions 去掉无意义的 refresh 空 Promise。仓库清理：删根目录乱码 sort.check.mjs 旧副本、patch-turn-usage-ws.ps1（宿主补丁残留，宿主未应用）、PLAN.md（乱码旧规划）、docs/superpowers（已移除的虚拟层级旧设计文档）。离线检查全绿：package 6 项、host 34 项、sort 57 项；版本 1.1.43 → 1.1.44
 
 2026-12-19 16:50(北京时间) 对话框徽章路径可点击打开本地目录：客户端给徽章路径 span 加 cursor:pointer 与悬停下划线（mouseenter/mouseleave，style 属性变化被观察器 attributeFilter 过滤不会自激），点击经 POST /api/workspace-change/open-path 传当前目录；宿主半新增 open-path 路由——canonical 键匹配 workspaceRegistry 已注册工作区（只放行注册目录，防任意路径打开）、stat 确认目录存在后按平台 spawn explorer.exe/open/xdg-open 脱离启动（不看退出码，explorer 成功也常返回非零）；当前目录记入 composerBadgeDir（render 时更新，空目录点击不响应）；测试新增 4 项静态回归（路由/光标/目录变量/悬停提示）；版本 1.1.42 → 1.1.43

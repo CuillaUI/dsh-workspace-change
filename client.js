@@ -238,6 +238,73 @@ window.__ModuleLoader__.load({
     const currentWorkspaceRow = (workspaces, sessionId) =>
       (workspaces ?? []).find((row) => (row.sessionIds ?? []).includes(sessionId));
 
+    // —— 移动到工作区：按磁盘路径缩进，显示二级/三级目录层级 ——
+    /** 规范化目录键：统一斜杠/小写/去尾分隔符，如 d:/programs/agent-skill */
+    const dirKey = (p) => normPath(p);
+
+    /** 逐级向上列出父目录键（盘符根 d:/ 为终点） */
+    function ancestorKeys(key) {
+      const out = [];
+      let cursor = key;
+  for (;;) {
+        const slash = cursor.lastIndexOf('/');
+        if (slash <= 0) break;
+        cursor = cursor.slice(0, slash);
+        if (/^[a-z]:$/i.test(cursor) || /^[a-z]:\/$/i.test(cursor)) break;
+        out.push(cursor);
+      }
+      return out;
+    }
+
+    /** 按「父工作区在前、其子目录紧跟」的顺序排列工作区，同层按创建时间倒序 */
+    function orderedWorkspaceTree(workspaces) {
+      const rows = [...(workspaces ?? [])].sort((a, b) =>
+        (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+      const keyOf = new Map(rows.map((row) => [row.workspaceId, dirKey(row.path)]));
+      const byKey = new Map(rows.map((row) => [dirKey(row.path), row]));
+      /** 找某工作区最近的已注册父工作区 id */
+      const parentIdOf = (row) => {
+        for (const ancestor of ancestorKeys(keyOf.get(row.workspaceId) ?? '')) {
+          const parent = byKey.get(ancestor);
+          if (parent !== undefined && parent.workspaceId !== row.workspaceId) return parent.workspaceId;
+        }
+        return undefined;
+      };
+      const parentOf = new Map(rows.map((row) => [row.workspaceId, parentIdOf(row)]));
+      const childrenOf = new Map(rows.map((row) => [row.workspaceId, []]));
+      for (const row of rows) {
+        const parent = parentOf.get(row.workspaceId);
+        if (parent !== undefined) childrenOf.get(parent).push(row.workspaceId);
+      }
+      const result = [];
+      const byId = new Map(rows.map((row) => [row.workspaceId, row]));
+      const visit = (id, depth, seen) => {
+        if (seen.has(id)) return;
+        seen.add(id);
+        const children = childrenOf.get(id);
+        result.push({ key: keyOf.get(id), node: byId.get(id), depth, hasChildren: children.length > 0 });
+        for (const childId of childrenOf.get(id)) visit(childId, depth + 1, seen);
+      };
+      for (const row of rows) if (parentOf.get(row.workspaceId) === undefined) visit(row.workspaceId, 0, new Set());
+      return result;
+    }
+
+    /** 按折叠集合过滤平铺目录树：遇到收起的父目录跳过其全部后代 */
+    function visibleWorkspaceTree(rows, collapsed) {
+      if (collapsed.size === 0) return rows;
+      const out = [];
+      let hiddenDepth = -1; // 收起节点的深度，其后代深度更大应隐藏
+      for (const row of rows) {
+        if (hiddenDepth >= 0) {
+          if (row.depth > hiddenDepth) continue;
+          hiddenDepth = -1;
+        }
+        out.push(row);
+        if (row.hasChildren && collapsed.has(row.node.workspaceId)) hiddenDepth = row.depth;
+      }
+      return out;
+    }
+
     // —— 最近对话模块（手写 DOM，注入工作区区块最上面）——
     let recentContainer = null;
     let recentCollapsed = false;
@@ -356,6 +423,29 @@ window.__ModuleLoader__.load({
       select: { fontSize: 13, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l3, #e5e5e5)', background: 'var(--dsw-alias-bg-layer-1, inherit)', color: 'inherit' },
       actions: { display: 'flex', gap: 8, justifyContent: 'flex-end' },
     };
+
+    // 移动对话框目录行的 hover 效果：黑框 + 轻微放大（只注入一次，避免全局观察器自激）
+    const MOVE_HOVER_STYLE_ID = 'dsh-wsc-move-hover-style';
+    const MOVE_HOVER_CSS = '[data-dsh-wsc-move-dialog] [data-move-row]{'
+      + 'transition:transform 120ms ease,box-shadow 120ms ease,border-color 120ms ease,font-size 120ms ease;'
+      + 'transform-origin:left center;}'
+      + '[data-dsh-wsc-move-dialog] [data-move-row]:not([data-move-current]):hover{'
+      + 'transform:scale(1.03);font-size:14px;z-index:1;position:relative;'
+      + 'border:2px solid #111 !important;box-shadow:0 3px 12px rgba(0,0,0,0.18);'
+      + 'background:var(--dsw-alias-bg-layer-2, rgba(0,0,0,0.06)) !important;}'
+      + '[data-dsh-wsc-move-dialog] [data-move-row][data-move-current]{cursor:default !important;}'
+      + '[data-dsh-wsc-move-dialog] [data-move-list]{overflow-y:auto;overflow-x:hidden;'
+      + 'max-height:min(58vh,560px);padding:4px 8px 8px 4px;margin:0 -4px 0 -4px;scrollbar-width:thin;}'
+      + '[data-dsh-wsc-move-dialog] [data-move-list]::-webkit-scrollbar{width:10px;}'
+      + '[data-dsh-wsc-move-dialog] [data-move-list]::-webkit-scrollbar-thumb{'
+      + 'background:var(--dsw-alias-border-l3, #999);border-radius:5px;border:2px solid transparent;background-clip:content-box;}';
+    function ensureMoveHoverStyle() {
+      if (document.getElementById(MOVE_HOVER_STYLE_ID) !== null) return;
+      const style = document.createElement('style');
+      style.id = MOVE_HOVER_STYLE_ID;
+      style.textContent = MOVE_HOVER_CSS;
+      document.head.appendChild(style);
+    }
 
     const summaryText = (settings) => {
       const parts = [];
@@ -624,50 +714,112 @@ window.__ModuleLoader__.load({
     function MoveSessionDialog() {
       const pending = useSignal(moveState);
       const [catalog, setCatalog] = React.useState(null);
-      const [error, setError] = React.useState('');
-      const [busy, setBusy] = React.useState(false);
-      React.useEffect(() => {
-        if (pending === null) return;
-        const onKey = (event) => { if (event.key === 'Escape') moveState.set(null); };
-        document.addEventListener('keydown', onKey);
-        return () => { document.removeEventListener('keydown', onKey); };
+      const [collapsed, setCollapsed] = React.useState(() => new Set());
+      const [error, setError] = React.useState(''); // 错误提示
+      const [busy, setBusy] = React.useState(false); // 移动进行中标志
+
+      const pollRef = React.useRef(null); // 移动结果轮询定时器（HTTP 响应丢失时兜底）
+      const guardRef = React.useRef(null); // 长时间无响应提示定时器
+      React.useEffect(() => () => { // 组件卸载时清理两个定时器
+        clearInterval(pollRef.current); // 停轮询
+        clearTimeout(guardRef.current); // 停超时提示
+      }, []);
+
+      React.useEffect(() => { // ESC 关闭对话框
+        if (pending === null) return; // 未挂起不监听
+        const onKey = (event) => { if (event.key === 'Escape') moveState.set(null); }; // ESC 关闭
+        document.addEventListener('keydown', onKey); // 挂监听
+        return () => { document.removeEventListener('keydown', onKey); }; // 卸载清理
       }, [pending]);
-      React.useEffect(() => {
-        if (pending === null) return;
-        let alive = true;
-        api('catalog').then((value) => { if (alive) setCatalog(value); }).catch((reason) => { if (alive) setError(String(reason)); });
-        return () => { alive = false; };
-      }, [pending?.sessionId]);
+
+      React.useEffect(() => { // 打开/切换目标会话时拉目录
+        if (pending === null) { // 对话框已关闭：停掉可能仍在跑的轮询与超时提示
+          clearInterval(pollRef.current); // 停轮询
+          clearTimeout(guardRef.current); // 停超时提示
+          pollRef.current = null; // 清句柄
+          guardRef.current = null; // 清句柄
+          return; // 不拉目录
+        }
+        let alive = true; // 卸载/切换标记
+        setCollapsed(new Set()); // 每次打开对话框恢复全部展开
+        setError(''); // 清掉上一次的错误提示
+        setBusy(false); // 复位忙碌态
+        api('catalog').then((value) => { if (alive) setCatalog(value); }).catch((reason) => { if (alive) setError(String(reason)); }); // 拉目录
+        return () => { alive = false; }; // 卸载取消
+      }, [pending?.sessionId]); // 目标会话变化才重拉
       if (pending === null) return null;
       if (catalog === null) return h('div', { style: MASK }, h('div', { style: cardStyle(520) }, error || '加载中…'));
+      ensureMoveHoverStyle();
       const current = currentWorkspaceRow(catalog.workspaces, pending.sessionId);
-      return h('div', { style: MASK }, h('div', { style: cardStyle(520) },
+      const currentKey = dirKey(current?.path);
+      const rows = visibleWorkspaceTree(orderedWorkspaceTree(catalog.workspaces), collapsed);
+      const toggleCollapse = (id) => setCollapsed((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+      });
+      return h('div', { style: MASK }, h('div', { style: { ...cardStyle(520), overflow: 'hidden' }, 'data-dsh-wsc-move-dialog': '' },
         h('div', null, `把「${pending.title}」移动到工作区`),
-        h('div', { style: { opacity: 0.66, fontSize: 12, marginBottom: 10 } }, '当前所在的工作区会加黑加粗并标 √，不可直接点；点击其它工作区即移动——完整历史保留，会话在新工作区继续。'),
-        h('ul', { style: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 6 } },
-          (catalog.workspaces ?? []).map((row) => {
-            const isCurrent = row.workspaceId === current?.workspaceId;
-            return h('li', { key: row.workspaceId }, h('button', {
+        h('div', { style: { opacity: 0.66, fontSize: 12, marginBottom: 10 } }, '点 ▾/▸ 收起或展开子目录；当前工作区加黑加粗标 √ 不可直接点，点其它工作区即移动（历史保留）。'),
+        h('ul', { 'data-move-list': '', style: { listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 6 } },
+          rows.map(({ key, node, depth, hasChildren }) => {
+            const isCurrent = key === currentKey && node.workspaceId === current?.workspaceId;
+            const isCollapsed = collapsed.has(node.workspaceId);
+            const indent = Math.min(depth, 8) * 14;
+            return h('li', { key: node.workspaceId }, h('button', {
               type: 'button',
+              'data-move-row': '',
+              ...(isCurrent ? { 'data-move-current': '' } : {}),
               style: {
                 display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
-                padding: '8px 10px', borderRadius: 6, cursor: isCurrent || busy ? 'default' : 'pointer',
+                padding: `8px 10px 8px ${10 + indent}px`, borderRadius: 6, borderWidth: isCurrent ? 2 : 1,
+                cursor: isCurrent || busy ? 'default' : 'pointer',
                 fontWeight: isCurrent ? 700 : 400,
                 border: isCurrent ? '2px solid var(--dsw-alias-state-business-primary, #3975ea)' : '1px solid transparent',
                 background: isCurrent ? 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,0.04))' : 'var(--dsw-alias-bg-layer-1, transparent)',
                 color: 'inherit', fontSize: 13,
               },
-              onClick: () => {
-                if (isCurrent || busy) return;
-                setBusy(true);
-                api('move-session', { sessionId: pending.sessionId, workspaceId: row.workspaceId })
-                  .then(() => { moveState.set(null); })
-                  .catch((reason) => { setBusy(false); setError(String(reason)); });
+              onClick: () => { // 点击工作区行：发起移动
+                if (isCurrent || busy) return; // 当前所在或移动中不可点
+                setBusy(true); // 进入“移动中”状态
+                setError(''); // 清掉旧错误提示
+                const sessionId = pending.sessionId; // 待移动的会话 id
+                const before = new Set((catalog.workspaces ?? []).find((ws) => ws.workspaceId === node.workspaceId)?.sessionIds ?? []); // 目标工作区点击前的会话集合
+                let settled = false; // 是否已收尾（防重复）
+                const stop = () => { // 清掉轮询与超时定时器
+                  clearInterval(pollRef.current); // 清轮询
+                  clearTimeout(guardRef.current); // 清超时提示
+                  pollRef.current = null; // 复位置空
+                  guardRef.current = null; // 复位置空
+                };
+                const finish = () => { if (settled) return; settled = true; stop(); moveState.set(null); }; // 成功收尾：关对话框
+                const fail = (reason) => { if (settled) return; settled = true; stop(); setBusy(false); setError(String(reason)); }; // 失败收尾：复位并显示原因
+                pollRef.current = setInterval(() => { // 兜底轮询宿主 catalog：即使 HTTP 响应丢失也能判定成功
+                  api('catalog').then((value) => { // 拉最新目录
+                    if (settled) return; // 已收尾跳过
+                    const archived = (value?.archivedSessionIds ?? []).includes(sessionId); // 源会话进归档集 = 移动完成
+                    const targetIds = (value?.workspaces ?? []).find((ws) => ws.workspaceId === node.workspaceId)?.sessionIds ?? []; // 目标工作区当前会话
+                    const attached = targetIds.some((id) => id !== sessionId && !before.has(id)); // 目标区出现新会话 = 副本已挂载
+                    if (archived || attached) finish(); // 任一信号成立即判成功
+                  }).catch(() => {}); // 轮询失败静默等下次
+                }, 1500); // 每 1.5 秒一次
+                guardRef.current = setTimeout(() => { // 15 秒仍无结果：给出提示，避免只剩“移动中”没有任何说明
+                  if (settled) return; // 已收尾跳过
+                  setError('宿主响应较慢，仍在后台处理：成功会自动关闭，也可点“关闭”稍后刷新查看'); // 提示仍在处理
+                }, 15000); // 15 秒超时提示
+                api('move-session', { sessionId, workspaceId: node.workspaceId }) // 正常发起移动请求
+                  .then(finish) // 成功 → 收尾
+                  .catch(fail); // 失败 → 复位并示错
               },
             },
-              h('span', null, isCurrent ? '√ ' : '　'),
-              h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.title ?? row.path),
-              h('span', { style: { opacity: 0.55, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '40%' } }, row.path),
+              h('span', hasChildren ? {
+                role: 'button', title: isCollapsed ? '展开子目录' : '收起子目录',
+                style: { width: 14, flex: 'none', cursor: 'pointer', opacity: 0.75, fontSize: 11 },
+                onClick: (event) => { event.stopPropagation(); toggleCollapse(node.workspaceId); },
+              } : { style: { width: 14, flex: 'none', opacity: 0.2, fontSize: 11 } }, hasChildren ? (isCollapsed ? '▸' : '▾') : '·'),
+              h('span', null, isCurrent ? '√' : ''),
+              h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, node.title ?? node.path),
+              h('span', { style: { opacity: 0.55, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '40%' } }, node.path),
               h('span', { style: { opacity: isCurrent ? 0.85 : 0.4, fontSize: 11 } }, isCurrent ? '当前' : '')));
           })),
         error !== '' ? h('div', { style: { color: 'var(--dsw-alias-state-error, #d33)', marginTop: 10 } }, error) : null,
@@ -947,6 +1099,6 @@ window.__ModuleLoader__.load({
       }, 'dsh-workspace-change.unsubscribe');
     }
 
-    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow } };
+    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow, orderedWorkspaceTree, visibleWorkspaceTree, ancestorKeys } };
   },
 });

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 globalThis.window = { __ModuleLoader__: { load: (mod) => { globalThis.__plugin = mod; } } };
 await import('../client.js');
-const { targetOrder, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow } = globalThis.__plugin.factory(() => ({})).__algo;
+const { targetOrder, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow, orderedWorkspaceTree, visibleWorkspaceTree, ancestorKeys } = globalThis.__plugin.factory(() => ({})).__algo;
 
 let failed = 0;
 function check(actual, expected, label) {
@@ -167,6 +167,45 @@ check(currentWorkspaceRow(moveItems, 's-missing'), undefined, '未分组会话�
 check(currentWorkspaceRow([], 's1'), undefined, '空工作区列表返回 undefined');
 check(currentWorkspaceRow(undefined, 's1'), undefined, '目录缺失容错返回 undefined');
 
+// —— 移动到工作区：目录树显示二级/三级目录层级 ——
+const moveTreeRows = [
+  { workspaceId: 'p', title: 'agent-skill', path: 'D:\\Programs\\agent-skill', createdAt: '2026-01-04T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'c1', title: 'dsh-workspace-change', path: 'D:\\Programs\\agent-skill\\dsh-workspace-change', createdAt: '2026-01-02T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'c2', title: 'deep', path: 'D:\\Programs\\agent-skill\\dsh-workspace-change\\a\\b\\deep', createdAt: '2026-01-03T00:00:00Z', sessionIds: [] },
+  { workspaceId: 'other', title: 'Stock', path: 'D:\\Programs\\Stock', createdAt: '2026-01-01T00:00:00Z', sessionIds: [] },
+];
+const flat = orderedWorkspaceTree(moveTreeRows);
+check(flat.find((r) => r.node.workspaceId === 'p')?.depth, 0, '顶层已注册工作区缩进 0 级');
+check(flat.find((r) => r.node.workspaceId === 'c1')?.depth, 1, '二级目录缩进 1 级（挂在 agent-skill 下）');
+check(flat.find((r) => r.node.workspaceId === 'c2')?.depth, 2, '三级目录缩进 2 级（挂在二级目录下）');
+check(flat.findIndex((r) => r.node.workspaceId === 'p') < flat.findIndex((r) => r.node.workspaceId === 'c1'), true, '子目录紧随其已注册父工作区');
+check(flat.every((r) => r.node !== undefined), true, '列表只含已注册工作区，均可点击移动');
+check(flat.length, 4, '全部 4 个已注册工作区无遗漏');
+check(flat.findIndex((r) => r.node.workspaceId === 'c1') < flat.findIndex((r) => r.node.workspaceId === 'c2'), true, '三级目录紧跟二级父目录');
+check(flat.findIndex((r) => r.node.workspaceId === 'p') < flat.findIndex((r) => r.node.workspaceId === 'c2'), true, '祖先与后代顺序一致');
+check(ancestorKeys('d:/programs/agent-skill'), ['d:/programs'], '父目录逐级枚举不越盘符根');
+// —— 折叠/展开：收起父目录隐藏其全部后代，同级其它目录不受影响 ——
+check(flat.find((r) => r.node.workspaceId === 'p').hasChildren, true, '有子目录的父节点标记 hasChildren');
+check(flat.find((r) => r.node.workspaceId === 'other').hasChildren, false, '无子目录的节点不标记 hasChildren');
+const collapsedC1 = visibleWorkspaceTree(flat, new Set(['c1']));
+check(collapsedC1.map((r) => r.node.workspaceId), ['p', 'c1', 'other'], '收起二级目录隐藏其下属三级目录');
+const collapsedP = visibleWorkspaceTree(flat, new Set(['p']));
+check(collapsedP.map((r) => r.node.workspaceId), ['p', 'other'], '收起父目录隐藏整棵子树');
+check(visibleWorkspaceTree(flat, new Set()).length, 4, '空折叠集合 = 全部展开');
+check(clientSource.includes('event.stopPropagation(); toggleCollapse(node.workspaceId)'), true, '折叠箭头不触发移动');
+// —— 目录行 hover 效果：黑框 + 放大 ——
+check(clientSource.includes('function ensureMoveHoverStyle()'), true, 'hover 样式注入函数存在');
+check(clientSource.includes('transform:scale(1.03)'), true, 'hover 放大样式存在');
+check(clientSource.includes('border:2px solid #111 !important'), true, 'hover 黑框样式存在');
+check(clientSource.includes("'data-move-row': ''"), true, '目录行带 hover 标记');
+check(clientSource.includes("'data-dsh-wsc-move-dialog': ''"), true, '移动对话框带样式作用域标记');
+// —— 目录树滚动：列表自带竖向滚动与可见滚动条，容器不撑破 ——
+check(clientSource.includes("'data-move-list': ''"), true, '目录列表带滚动容器标记');
+check(clientSource.includes('overflow-y:auto;overflow-x:hidden'), true, '目录列表支持滚轮竖向滚动');
+check(clientSource.includes('max-height:min(58vh,560px)'), true, '目录列表高度受限，容器不被撑破');
+check(clientSource.includes('::-webkit-scrollbar-thumb'), true, '目录列表有可见拖放滚动条');
+check(clientSource.includes("overflow: 'hidden' }, 'data-dsh-wsc-move-dialog'"), true, '对话框外层不溢出');
+
 // —— 静态回归：归档面板 / 菜单 / 徽章组件存在 ——
 check(clientSource.includes('function ArchiveSection(props)'), true, '归档管理面板组件存在');
 check(clientSource.includes('ctx.contextMenus.register'), true, '右键菜单贡献存在');
@@ -182,6 +221,12 @@ const moveSource = clientSource.slice(moveStart, moveEnd);
 const pendingDecl = moveSource.indexOf('const pending = useSignal(moveState)');
 const escDeps = moveSource.indexOf('}, [pending])');
 check(pendingDecl !== -1 && escDeps > pendingDecl, true, 'pending 声明在 ESC 依赖数组之前（防 TDZ 崩溃）');
+
+// —— 回归：移动卡在“移动中”的兜底（宿主状态轮询 + 超时提示） ——
+check(clientSource.includes('pollRef'), true, '移动结果轮询 ref 存在'); // 轮询定时器 ref
+check(clientSource.includes('archivedSessionIds ?? []).includes(sessionId)'), true, '轮询以源会话归档为成功信号'); // 归档信号
+check(clientSource.includes('宿主响应较慢'), true, '长时间无响应提示存在'); // 超时提示文案
+check(clientSource.includes('if (settled) return'), true, '成功/失败收尾去重守卫存在'); // 防重复收尾;
 
 // —— 静态回归：对话框工作区徽章（composer seat 锚点 / DOM 会话 id / 属性观察） ——
 check(clientSource.includes("document.querySelector('[data-composer-seat]')"), true, '对话框徽章锚点 data-composer-seat 存在');
