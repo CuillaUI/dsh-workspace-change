@@ -67,7 +67,7 @@ push 后各市场自动同步，无需再投 PR 或开 issue。
 
 | 市场 | 机制 | 当前状态 |
 |---|---|---|
-| awesome-dsh-plugin | PR #21910 投稿，CI + 维护者核对 | 已投稿，待合并；合并后自动进 format-1 索引，下游全跟进 |
+| awesome-dsh-plugin | PR #21910 投稿，CI + 维护者核对 | **已收录**（2026-12-25 核验：上游 `data/plugins/CuillaUI__dsh-workspace-change.yml` 存在，sha 133f8c1；fork 副本勿再开 PR） |
 | dsh-plugin.org | 扫 GitHub `dsh-plugin` topic + README 授权声明 | 已打 topic + 已补声明，等下个刷新周期收录 |
 | dsh-m 社区目录 | 同步 awesome-dsh-plugin 上游 | 待 awesome 收录后自动出现 |
 | DSH 内置 Plugin Hub | 只列有 npm 包的插件 | 已发 npm，具备条件 |

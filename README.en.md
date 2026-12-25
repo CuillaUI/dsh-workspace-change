@@ -98,14 +98,14 @@ Plugin settings are stored in the localStorage key `dsh-workspace-change:config:
 { "sortWorkspaces": true }
 ```
 
-Turning `sortWorkspaces` off restores native manual workspace ordering. Per-workspace session settings are stored in `$DSH_HOME/storages/workspace-change/settings.json`.
+Turning `sortWorkspaces` off restores native manual workspace ordering. Per-workspace session settings are stored in `$DSH_HOME/storages/workspace-change/settings.json`. The sidebar navigation collapse state is stored in the localStorage key `dsh-workspace-change:navCollapse:v1` (`{ "collapsed": true }`).
 
 ## Architecture
 
 | File | Role |
 |------|------|
 | `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models,move-session,organize,favorites,hidden-workspaces,orphans,cache-rebuild,open-path}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), model catalog via `modelController.catalog()` (fallback `sessionController.modelCatalog()`), batch archive/restore/delete, orphan detection, cache rebuild |
-| `client.js` | Client half: workspace activity sorting (with on-disk path activity rollup, input-driven), single `settings.section` page with Workspace Settings / Session Archive tabs, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialogs, favorite stars, workspace path badges, recent-conversations module |
+| `client.js` | Client half: workspace activity sorting (with on-disk path activity rollup, input-driven), recent-conversations module, sidebar navigation collapse toggle (attribute-driven CSS, persisted in localStorage), single `settings.section` page with Workspace Settings / Session Archive tabs, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialogs, favorite stars, workspace path badges |
 | `cordis.patch.yml` | Bundle patch (inserted into the profile plugin tree) |
 | `test/` | Offline checks (sorting, host-half, package metadata) |
 

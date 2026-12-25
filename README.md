@@ -102,14 +102,14 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 { "sortWorkspaces": true }
 ```
 
-关闭 `sortWorkspaces` 即恢复工作区原生手动排序。每工作区会话设置存储于 `$DSH_HOME/storages/workspace-change/settings.json`。
+关闭 `sortWorkspaces` 即恢复工作区原生手动排序。每工作区会话设置存储于 `$DSH_HOME/storages/workspace-change/settings.json`。侧栏导航折叠状态存储于 localStorage 键 `dsh-workspace-change:navCollapse:v1`（`{ "collapsed": true }`）。
 
 ## 架构
 
 | 文件 | 职责 |
 |------|------|
 | `index.js` | 宿主半：JSON 存储（内存缓存 + 串行原子落盘）、`/api/workspace-change/*` 路由（catalog/save/load-models/move-session/organize/favorites/hidden-workspaces/orphans/cache-rebuild/open-path）、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、模型目录取 `modelController.catalog()`（兼容旧 `sessionController.modelCatalog()`）、保存后已开会话切模型、归档批次/孤儿检测/缓存重建 |
-| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、最近对话模块、settings.section 单一设置页（工作区设置 / 会话归档两页签）、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、收藏星标、工作区路径徽章 |
+| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、最近对话模块、侧栏导航折叠开关（属性驱动 CSS，localStorage 持久化）、settings.section 单一设置页（工作区设置 / 会话归档两页签）、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、收藏星标、工作区路径徽章 |
 | `cordis.patch.yml` | bundle patch（profile 插件树插入） |
 | `test/` | 离线检查（工作区排序、宿主半、包元数据） |
 

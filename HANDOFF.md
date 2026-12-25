@@ -9,7 +9,7 @@ homepage: cuillaui.github.io
 
 # HANDOFF · 交接记录
 
-> **最新状态（1.1.44，2026-12-19）**：按 nano-coding 彻底精简 —— client.js 868 行（55KB）/ index.js 821 行（46KB），三套离线检查全绿；删除客户端从不调用的 search-sessions、preview-session 死接口与 extractConversation 等辅助；删根目录乱码旧副本、PLAN.md、docs/superpowers 旧设计文档。**注意**：DSH 桌面实际加载 `C:\Users\zuime\.dsh\profiles\desktop\node_modules\dsh-workspace-change`（file: 依赖是单独拷贝），改完源目录必须同步该副本并重启 DSH 才生效。详见 CHANGELOG.md 顶部。
+> **最新状态（1.1.59，2026-12-25）**：新增侧栏导航折叠——「全面上板」导航区一键收起给工作区让位（详见文末 1.1.59 节）；发布脚本修复 4 个 Windows 坑（命令解析/无扩展名 npm/commit 退出码/market sha）；npm + GitHub 已推送，市场已收录无需再投稿。
 
 ## 一、项目目标一句话（v2 · 已回退 v3）
 
@@ -319,4 +319,15 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **实现**：宿主半新增 `POST /api/workspace-change/open-path`——canonical 键（normalizePathKey）匹配 workspaceRegistry 已注册工作区目录（**安全边界：只放行注册目录，防任意路径被打开**）、stat 确认存在后按平台 `explorer.exe`/`open`/`xdg-open` spawn 脱离启动（explorer 成功也常返回非零退出码，故不检查退出码）
 - **客户端**：路径 span `cursor:pointer` + 徽章 hover 下划线（style 变化被观察器 attributeFilter 过滤，不会触发自激）；点击 fetch 路由传 `composerBadgeDir`（render 时记录的当前目录，空目录不响应）
 - **测试**：sort.check.mjs 新增 4 项静态回归；版本 1.1.42 → 1.1.43（双副本同步）
+
+
+## 侧栏导航折叠（2026-12-25，v1.1.59）
+
+- **需求**：各插件把导航入口都注册进侧栏顶部「全面上板」区（任务工作台/插件/自动化任务/定时任务/运行中任务/待处理/上下文洞察/代码评审/技能中心/Purge/更多），工作区列表被挤下去；要求可折叠、把纵向空间让给工作区
+- **取证**：导航行由宿主 `dsh-client-ui-sidebar` 的 `SidebarRoot` 原生渲染（`nav[aria-label]` 面板列表），插件不能搬动其 DOM 节点（与 React 兄弟节点失配，v1.1.18 教训）——只能注入开关 + 属性驱动 CSS
+- **实现**（client.js）：导航列表最前注入「收起导航」开关；折叠时给 nav 挂 `data-dsh-wsc-nav-collapsed`，CSS 规则 `nav[data-dsh-wsc-nav-collapsed] > *:not([data-dsh-wsc-nav-toggle]){display:none!important}` 整块隐藏导航、保留开关；状态存 localStorage（`dsh-workspace-change:navCollapse:v1`）重启保持；开关被宿主重渲染清掉时由统一观察器自愈（500ms×6 兜底）；侧栏收起再展开（`data-sidebar-scrollport` 属性）也触发自愈；文案比对后写（防观察器自激）；插件卸载清理按钮与样式
+- **测试**：sort.check.mjs 新增 12 项静态回归（含窄栏不注入、属性观察、文案守卫），全套 89 项通过
+- **发布**：用户实测通过后发布——npm 1.1.59 生效、GitHub main=d2a8064、dsh-plugin topic 已打；**awesome 上游已收录**（核验 sha 133f8c1），无需再开 PR；fork 里的 yml 是同步副本，PUT 更新无害
+- **发布脚本修复（同日）**：publish.py 四个 Windows 坑——① subprocess 不认 npm.ps1，加 `resolve_cmd` 用 shutil.which 解析绝对路径；② node 目录无扩展名 npm（sh 脚本）触发 WinError 193，命中无扩展名时改优先 .cmd/.exe；③ `git diff --cached --quiet` 在 capture=True 下拿到的是 stdout 文本而非退出码（`"" == 0` 恒 False，无改动也硬跑 commit），改 capture=False；④ 市场投稿 PUT 已存在文件不带 sha 必 422，先 GET 取 sha 再 PUT。技能双位置已同步
+- **文档**：README(.en) 功能小节/架构表/配置键、RELEASE.md 市场状态、HANDOFF 本节；纯文档改动按发布规则不单独 commit，随下次代码改动一并提交
 

@@ -9,6 +9,8 @@ homepage: cuillaui.github.io
 
 # CHANGELOG
 
+2026-12-25 20:45(北京时间) 文档补全发布（1.1.59 功能不变，仅说明文件随包更新）：README(.en) 架构表补侧栏导航折叠、配置节补 `dsh-workspace-change:navCollapse:v1` 键；RELEASE.md 市场状态更新为 awesome 已收录（上游 sha 133f8c1 核验）；HANDOFF 追加 1.1.59 节与发布脚本四坑记录；用户明确要求 GitHub 与 npm 说明同步更新，故按规则 +0.0.1 重发
+
 2026-12-25 20:20(北京时间) 新增侧栏导航折叠：插件装上后各插件的导航入口（任务工作台/插件/自动化任务/定时任务/运行中任务/待处理/上下文洞察/代码评审/技能中心/Purge/更多）全部堆进侧栏顶部"全局面板"区，把工作区列表挤下去。导航行是宿主原生 React 渲染，插件不移动其 DOM 节点（与 React 兄弟节点失配），只注入一个开关按钮 + 属性驱动 CSS：`nav[data-dsh-wsc-nav-collapsed] > *:not([data-dsh-wsc-nav-toggle])` 折叠后整块导航隐藏（!important 压过原生行样式），开关按钮保留；折叠状态存 localStorage（`dsh-workspace-change:navCollapse:v1`），重启保持；开关文案比对后写（防观察器自激，v1.1.17/42 教训）；开关注入失败由统一观察器 + 500ms×6 兜底重试自愈；插件卸载时清按钮与样式。sort.check 新增 11 项静态回归；版本 1.1.58 → 1.1.59
 
 2026-12-25 11:45(北京时间) 全面性能优化：宿主半 `rewriteSessionReferences` 无命中时零拷贝复用原数组、`summaryProjectionsOf` 改 switch 单次类型分派、`organizeSessions` 复用快照传给 `deleteSession` 消除重复清单扫描与竞态、`save` 单次 `buildCatalog` 后增量更新工作区行并作废旧 preset 缓存、`applyToAgent` 使用 preset 30 秒缓存、`normalizeStore` 内联模型校验；客户端半 `pathHierarchy`/`orderedWorkspaceTree` 预计算规范化路径与祖先键、`recentSessions` 单趟收集、三处全域 MutationObserver 合并为单一观察器 + requestAnimationFrame 帧调度、兜底轮询注入成功即停表；host.check / sort.check 新增 6 项性能回归；版本 1.1.57 → 1.1.58
