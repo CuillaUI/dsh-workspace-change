@@ -5,6 +5,8 @@
 import {
   normalizePathKey, normalizeModel, normalizeRequestedSettings, normalizeStore,
   mayApplyValue, idleArchiveCandidate, rewriteSessionReferences, summaryProjectionsOf,
+  canOrganizeSession, hostSessionSnapshot,
+  pickModelCatalogService,
 } from '../index.js';
 
 let failed = 0;
@@ -105,6 +107,43 @@ check(proj.values.sessionListMetadata, { blank: false, lastPromptAt: 200 }, '列
 const emptyProj = summaryProjectionsOf([]);
 check(emptyProj.values.title, undefined, '无标题事件不带 title 键');
 check(emptyProj.values.sessionListMetadata, { blank: true, lastPromptAt: null }, '空日志：blank=true/lastPromptAt=null');
+
+// —— 批次操作准入（未归档会话可直接删除） ——
+const snap = { byId: { live: { id: 'live' } } };
+check(canOrganizeSession('delete', 'live', [], snap), true, '未归档会话允许删除');
+check(canOrganizeSession('delete', 'live', ['live'], snap), true, '已归档会话允许删除');
+check(canOrganizeSession('delete', 'ghost', [], snap), false, '不存在的会话拒绝删除');
+check(canOrganizeSession('archive', 'live', [], snap), true, '未归档会话允许归档');
+check(canOrganizeSession('archive', 'live', ['live'], snap), false, '已归档会话不再重复归档');
+check(canOrganizeSession('restore', 'live', ['live'], snap), true, '已归档会话允许恢复');
+check(canOrganizeSession('restore', 'live', [], snap), false, '未归档会话拒绝恢复');
+
+// —— 宿主真实会话清单（SessionStore.list() 是方法，不是客户端的 list.getSnapshot()） ——
+const hostCtx = {
+  get(name) {
+    if (name === 'sessionQuery') return {
+      async listSessions() {
+        return [
+          { header: { id: 'session-a', cwd: 'D:\\a' }, live: true },
+          { header: { id: 'session-b', cwd: 'D:\\b' }, live: false },
+        ];
+      },
+    };
+    if (name === 'sessions') return { list: () => [{ id: 'session-a' }] }; // 宿主 SessionStore 形态
+    return undefined;
+  },
+};
+const hostSnap = await hostSessionSnapshot(hostCtx);
+check(hostSnap.ids, ['session-a', 'session-b'], '宿主会话清单取自 sessionQuery.listSessions');
+check(canOrganizeSession('delete', 'session-b', [], hostSnap), true, '宿主快照可放行未归档会话删除');
+
+// —— 模型目录服务选择（rc.5 modelController.catalog 优先，旧 sessionController.modelCatalog 兜底） ——
+const newCtx = { get: (k) => k === 'modelController' ? { catalog: async () => ({}) } : undefined };
+const oldCtx = { get: (k) => k === 'sessionController' ? { modelCatalog: async () => ({}) } : undefined };
+const emptyCtx = { get: () => undefined };
+check(typeof pickModelCatalogService(newCtx)?.catalog, 'function', '优先 modelController.catalog');
+check(typeof pickModelCatalogService(oldCtx)?.modelCatalog, 'function', '回退旧 sessionController.modelCatalog');
+check(pickModelCatalogService(emptyCtx), undefined, '两服务皆无返回 undefined');
 
 if (failed > 0) process.exit(1);
 console.log('宿主半离线检查全部通过');

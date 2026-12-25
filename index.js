@@ -76,6 +76,15 @@ export function normalizeRequestedSettings(raw, catalog) {
   return out;
 }
 
+/** 优先 DSH 0.3.0-rc.5 的 modelController.catalog()，回退旧 sessionController.modelCatalog() */
+export function pickModelCatalogService(ctx) {
+  const controller = ctx.get('modelController');
+  if (typeof controller?.catalog === 'function') return { catalog: () => controller.catalog() };
+  const legacy = ctx.get('sessionController');
+  if (typeof legacy?.modelCatalog === 'function') return { modelCatalog: () => legacy.modelCatalog() };
+  return undefined;
+}
+
 /** 存储归一化：坏记录丢弃，绝不因坏文件崩溃 */
 export function normalizeStore(raw) {
   const store = emptyStore();
@@ -279,22 +288,56 @@ async function runSessionBatch(ids, operate, options) {
   return result;
 }
 
+/** 批次操作准入：删除不限归档态（未归档会话也可右键永久删除），归档/恢复仍按各自状态守卫 */
+export function canOrganizeSession(kind, id, archived, snapshot) {
+  if (kind === 'delete') return snapshot.byId?.[id] !== undefined;
+  if (kind === 'archive') return !archived.includes(id) && snapshot.byId?.[id] !== undefined;
+  if (kind === 'restore') return archived.includes(id);
+  return false;
+}
+
+/**
+ * 宿主侧真实会话清单快照（{byId, ids}）：
+ * 宿主 ctx.get('sessions') 是 SessionStore，list() 是方法、没有 getSnapshot()，
+ * 因此不能用客户端的 list.getSnapshot()；改为从 sessionQuery.listSessions() 构建。
+ */
+export async function hostSessionSnapshot(ctx) {
+  const byId = {};
+  const query = ctx.get('sessionQuery');
+  if (typeof query?.listSessions === 'function') {
+    try {
+      for (const record of await query.listSessions()) {
+        const id = record?.header?.id;
+        if (typeof id === 'string') byId[id] = { id, header: record.header, live: record.live === true };
+      }
+    } catch (error) { warn(`sessionQuery.listSessions unavailable: ${String(error)}`); }
+  }
+  if (Object.keys(byId).length === 0) {
+    const persistence = ctx.get('sessionPersistence');
+    if (typeof persistence?.list === 'function') {
+      try {
+        for (const row of await persistence.list()) {
+          const id = row?.header?.id;
+          if (typeof id === 'string') byId[id] = { id, header: row.header, live: false, location: row.location };
+        }
+      } catch (error) { warn(`sessionPersistence.list unavailable: ${String(error)}`); }
+    }
+  }
+  return { byId, ids: Object.keys(byId) };
+}
+
 /** 归档 / 恢复 / 删除 批次统一入口 */
 async function organizeSessions(ctx, request) {
   const kind = request?.kind;
   if (!['archive', 'restore', 'delete'].includes(kind)) throw new Error('unknown batch operation');
   const registry = ctx.get('workspaceRegistry');
-  const snapshot = ctx.get('sessions')?.list?.getSnapshot?.() ?? { byId: {}, ids: [] };
+  const snapshot = await hostSessionSnapshot(ctx);
   const archived = registry?.archivedSessionIds ?? [];
   return await runSessionBatch(request.sessionIds, async (id) => {
-    if (kind === 'archive') {
-      if (archived.includes(id) || snapshot.byId[id] === undefined) return false;
-      await registry.archiveSession(id);
-      return true;
-    }
-    if (!archived.includes(id)) return false;
-    if (kind === 'delete') { await deleteSession(ctx, id); return true; }
-    await registry.unarchiveSession(id);
+    if (!canOrganizeSession(kind, id, archived, snapshot)) return false;
+    if (kind === 'archive') await registry.archiveSession(id);
+    else if (kind === 'delete') await deleteSession(ctx, id);
+    else await registry.unarchiveSession(id);
     return true;
   });
 }
@@ -304,35 +347,61 @@ export async function deleteSession(ctx, sessionId) {
   if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error('sessionId is invalid');
   const sessions = ctx.get('sessions');
   const cache = ctx.get('sessionProjectionCache');
-  const detach = async (live) => {
-    try { if (live.header !== undefined && typeof sessions?.flush === 'function') await sessions.flush(live); }
+  // 宿主 SessionStore：flush 后按 liveEntryFor + detachEntered 摘除，触发 session/disposed → api-session/removed
+  const live = typeof sessions?.get === 'function' ? sessions.get(sessionId) : undefined;
+  if (live !== undefined) {
+    try { if (typeof sessions.flush === 'function') await sessions.flush(live); }
     catch (error) { ctx.logger?.warn?.(`delete: flush failed: ${String(error)}`); }
     try {
-      const entry = typeof sessions?.liveEntryFor === 'function' ? sessions.liveEntryFor(live) : undefined;
-      if (entry !== undefined && typeof sessions?.detachEntered === 'function') sessions.detachEntered(entry);
+      const entry = typeof sessions.liveEntryFor === 'function' ? sessions.liveEntryFor(live) : undefined;
+      if (entry !== undefined && typeof sessions.detachEntered === 'function') sessions.detachEntered(entry);
     } catch (error) { ctx.logger?.warn?.(`delete: detach failed: ${String(error)}`); }
-  };
-  const live = sessions?.get?.(sessionId);
-  if (live !== undefined) await detach(live);
+  }
   try { if (cache?.requireTable?.delete) await cache.requireTable().delete(sessionId); }
   catch (error) { ctx.logger?.warn?.(`delete: projection cache failed: ${String(error)}`); }
-  try { // 级联删除子代理（parentSession 指向本会话）
-    const snapshot = sessions?.list?.getSnapshot?.() ?? { byId: {}, ids: [] };
-    for (const id of snapshot.ids ?? []) {
-      const header = snapshot.byId?.[id]?.header ?? null;
-      if (header?.parentSession !== sessionId || header?.origin !== 'subagent') continue;
-      try {
-        const childLive = sessions?.get?.(id);
-        if (childLive !== undefined) await detach(childLive);
-        if (cache?.requireTable?.delete) await cache.requireTable().delete(id);
-      } catch (error) { ctx.logger?.warn?.(`delete: cascade child ${id} failed: ${String(error)}`); }
-    }
-  } catch (error) { ctx.logger?.warn?.(`delete: cascade scan failed: ${String(error)}`); }
-  try { // 清工件目录
+  // 级联删除子代理（parentSession 指向本会话）
+  const snapshot = await hostSessionSnapshot(ctx);
+  for (const id of snapshot.ids) {
+    const header = snapshot.byId[id]?.header;
+    if (header?.parentSession !== sessionId || header?.origin !== 'subagent') continue;
+    try {
+      const childLive = typeof sessions?.get === 'function' ? sessions.get(id) : undefined;
+      if (childLive !== undefined && typeof sessions?.liveEntryFor === 'function' && typeof sessions?.detachEntered === 'function') {
+        sessions.detachEntered(sessions.liveEntryFor(childLive));
+      }
+      if (cache?.requireTable?.delete) await cache.requireTable().delete(id);
+    } catch (error) { ctx.logger?.warn?.(`delete: cascade child ${id} failed: ${String(error)}`); }
+  }
+  // 清磁盘工件：sessionPersistence.list() 返回 location.path（绝对路径），仅删除属于本 sessionId 的工件
+  try {
     const persistence = ctx.get('sessionPersistence');
-    const location = typeof persistence?.locate === 'function' ? persistence.locate(sessionId) : undefined;
-    if (location?.path !== undefined && typeof location?.remove === 'function') await location.remove();
+    const locations = typeof persistence?.list === 'function' ? await persistence.list() : [];
+    const { rm } = await import('node:fs/promises');
+    for (const row of locations) {
+      const target = row?.location?.path;
+      if (row?.header?.id !== sessionId || typeof target !== 'string' || target === '') continue;
+      await rm(target, { recursive: true, force: true });
+    }
   } catch (error) { ctx.logger?.warn?.(`delete: artifacts removal failed: ${String(error)}`); }
+  // 从工作区与归档集摘除，避免重启后残留幽灵行
+  try {
+    const registry = ctx.get('workspaceRegistry');
+    for (const ws of registry?.list?.() ?? []) {
+      if ((ws.sessionIds ?? []).includes(sessionId) && typeof ws.detachSession === 'function') {
+        await ws.detachSession(sessionId);
+      }
+    }
+    if (typeof registry?.setState === 'function') {
+      const state = registry.requireState?.();
+      if (state?.archivedSessionIds?.includes(sessionId)) {
+        await registry.setState({
+          ...state,
+          archivedSessionIds: state.archivedSessionIds.filter((id) => id !== sessionId),
+          pinnedSessionIds: (state.pinnedSessionIds ?? []).filter((id) => id !== sessionId),
+        });
+      }
+    }
+  } catch {}
   try { const data = await store(); delete data.favorites[sessionId]; await persist(); } catch {}
   try { ctx.emit('api-session/removed', sessionId); } catch {}
 }
@@ -471,10 +540,10 @@ export function apply(ctx) {
   }
 
   async function modelCatalog() {
-    const service = ctx.get('sessionController');
-    if (service === undefined || typeof service.modelCatalog !== 'function') return { models: [], defaultModel: undefined };
+    const service = pickModelCatalogService(ctx);
+    if (service === undefined) return { models: [], defaultModel: undefined };
     try {
-      const catalog = await service.modelCatalog();
+      const catalog = await (service.catalog ? service.catalog() : service.modelCatalog());
       const models = [];
       for (const group of catalog?.groups ?? []) {
         for (const model of group.models ?? []) {

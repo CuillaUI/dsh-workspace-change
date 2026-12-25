@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-change",
-  "version": "1.1.50",
+  "version": "1.1.57",
   "description": "DSH 插件：工作区按活跃度自动倒序（子目录活跃度上卷到父目录），提供统一工作区设置中心与每工作区默认设置",
   "repository": {
     "type": "git",

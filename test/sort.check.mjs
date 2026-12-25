@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 globalThis.window = { __ModuleLoader__: { load: (mod) => { globalThis.__plugin = mod; } } };
 await import('../client.js');
-const { targetOrder, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow, orderedWorkspaceTree, visibleWorkspaceTree, ancestorKeys } = globalThis.__plugin.factory(() => ({})).__algo;
+const { targetOrder, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow, orderedWorkspaceTree, visibleWorkspaceTree, ancestorKeys, titleOfSession } = globalThis.__plugin.factory(() => ({})).__algo;
 
 let failed = 0;
 function check(actual, expected, label) {
@@ -77,14 +77,17 @@ const tied = [
 check(targetOrder(tied, emptySessions), ['z', 'x', 'y'], '同活跃度保持原相对顺序');
 check(targetOrder(mixed, undefined), ['d', 'b', 'a'], '会话快照缺失时按创建时间兜底');
 
-// —— 最近对话：全局最新 5 条，过滤 subagent / 归档 / blank ——
-const allSessions = { ids: ['s1', 's2', 's3', 's4', 's5', 's6', 's7'], byId: {
+// —— 最近对话：全局最新 8 条（默认），过滤 subagent / 归档 / blank ——
+const allSessions = { ids: ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10'], byId: {
   s1: { updatedAt: 100, title: '旧对话' }, s2: { updatedAt: 200, title: '次旧' }, s3: { updatedAt: 300, title: '中间' },
   s4: { updatedAt: 400, title: '新四', origin: 'subagent' }, s5: { updatedAt: 500, title: '新五' },
   s6: { updatedAt: 600, title: '归档的' }, s7: { updatedAt: 700, title: '最新' },
+  s8: { updatedAt: 800, title: '更新八' }, s9: { updatedAt: 900, title: '更新九' }, s10: { updatedAt: 1000, title: '更新十' },
 } };
-check(recentSessions(allSessions, ['s6']).map((row) => row.id), ['s7', 's5', 's3', 's2', 's1'], '最近对话 = 过滤后按活动倒序取 5 条');
+check(recentSessions(allSessions, ['s6']).map((row) => row.id), ['s10', 's9', 's8', 's7', 's5', 's3', 's2', 's1'], '最近对话 = 过滤后按活动倒序默认取 8 条');
 check(recentSessions(allSessions, ['s6'], 3).length, 3, 'limit 参数截断生效');
+check(recentSessions(allSessions, ['s6'], 8).length, 8, 'limit=8 与默认一致');
+check(recentSessions(allSessions, ['s6'], 12).length, 8, 'limit 超过合格数时按实际条数返回');
 check(recentSessions({ ids: ['b'], byId: { b: { updatedAt: 1, blank: true } } }, []), [], '空白会话排除');
 check(recentSessions(undefined, []), [], '快照缺失返回空');
 
@@ -206,8 +209,15 @@ check(clientSource.includes('max-height:min(58vh,560px)'), true, '目录列表�
 check(clientSource.includes('::-webkit-scrollbar-thumb'), true, '目录列表有可见拖放滚动条');
 check(clientSource.includes("overflow: 'hidden' }, 'data-dsh-wsc-move-dialog'"), true, '对话框外层不溢出');
 
-// —— 静态回归：归档面板 / 菜单 / 徽章组件存在 ——
-check(clientSource.includes('function ArchiveSection(props)'), true, '归档管理面板组件存在');
+// —— 静态回归：单入口设置页 / 归档子面板 / 菜单 / 徽章组件存在 ——
+check(clientSource.includes('function ArchiveSection({ ctx })'), true, '归档管理面板组件存在');
+check(clientSource.includes("id: 'workspace-change', order: 30"), true, '工作区设置唯一入口注册存在');
+check(!clientSource.includes("id: 'workspace-change-archive'"), true, '独立归档会话入口已移除');
+check(clientSource.includes("h('button', { type: 'button', style: { ...styles.button, fontWeight: tab === 'workspaces' ? 700 : 400 }, onClick: () => { setTab('workspaces'); setEditing(null); } }, '工作区设置')"), true, '一级页签「工作区设置」存在');
+check(clientSource.includes("h('button', { type: 'button', style: { ...styles.button, fontWeight: tab === 'sessions' ? 700 : 400 }, onClick: () => setTab('sessions') }, '会话归档')"), true, '一级页签「会话归档」存在');
+check(clientSource.includes("if (tab === 'sessions') return h('div', { style: styles.root }, tabs, h(ArchiveSection, { ctx: settingsCtx }))"), true, '归档子面板内嵌且传 settingsCtx');
+check(clientSource.includes('let settingsCtx = null;'), true, 'settingsCtx 模块级声明存在');
+check(clientSource.includes('settingsCtx = ctx;'), true, 'apply 中赋值 settingsCtx');
 check(clientSource.includes('ctx.contextMenus.register'), true, '右键菜单贡献存在');
 check(clientSource.includes("'workspace-change.session-actions'"), true, '会话动作菜单 id 存在');
 check(clientSource.includes("'workspace-change.workspace-actions'"), true, '工作区动作菜单 id 存在');
@@ -247,6 +257,11 @@ check(isNewActivity(300, 100), true, '活动解锁：时间前进应解锁');
 check(isNewActivity(100, 100), false, '活动解锁：时间相等不触发');
 check(isNewActivity(50, 100), false, '活动解锁：时间回退不触发');
 check(isNewActivity(undefined, 100), false, '活动解锁：非法值不触发');
+
+// —— 归档面板标题取自真实会话快照 ——
+check(titleOfSession({ a: { title: '  真实标题  ' } }, 'a'), '真实标题', '归档面板取真实标题并去空白');
+check(titleOfSession({ a: { title: '  ' } }, 'a'), '(未命名)', '空标题回退 (未命名)');
+check(titleOfSession({}, 'missing'), '(未命名)', '快照缺失回退 (未命名)');
 
 if (failed > 0) process.exit(1);
 console.log('活跃度 + 最近对话 + 静态回归检查全部通过');

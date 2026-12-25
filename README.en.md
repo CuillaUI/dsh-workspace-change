@@ -32,7 +32,7 @@ Community plugin, not an official DeepSeek AI product.
 
 ### Archived session management (ported from archive-manager)
 
-- **Settings → Archived sessions**: dual tabs for archived/active sessions — search (title), favorites-only filter, star to favorite/unfavorite, restore, archive, permanent delete (with confirmation)
+- **Settings → Workspace Settings → Session Archive**: a single settings entry with first-level tabs; dual tabs for archived/active sessions with counts — search (title), favorites-only filter, star to favorite/unfavorite, restore, archive, permanent delete (with confirmation)
 - **Idle cleanup**: set idle days → preview candidates → batch archive (favorites/current/open/running/pending-interaction sessions are protected)
 - **Orphaned subagent cleanup**: detect subagents whose parent session was deleted; one-click cleanup
 - **Rebuild list cache**: rebuild session titles and other list metadata on demand
@@ -48,7 +48,7 @@ Community plugin, not an official DeepSeek AI product.
 
 ### Settings entry
 
-- Settings → **Workspace Settings** page: workspace list + settings summary + edit form (changes save as you go).
+- Settings → **Workspace Settings** page (the only settings entry): first-level tabs for **Workspace Settings** (workspace list + summary + edit form, changes save on submit) and **Session Archive** (archive/restore/delete, idle cleanup, orphan cleanup, cache rebuild).
 - **Right-click a workspace row → "Workspace Settings"**: jump straight into that workspace's settings dialog (with an icon, same spec as native menu items).
 
 ### Recent conversations
@@ -98,8 +98,8 @@ Turning `sortWorkspaces` off restores native manual workspace ordering. Per-work
 
 | File | Role |
 |------|------|
-| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), switching already-open sessions to the new model after save |
-| `client.js` | Client half: workspace activity sorting (with on-disk path activity rollup, input-driven), `settings.section` settings page, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialog, recent-conversations module |
+| `index.js` | Host half: JSON storage (atomic writes), `/api/workspace-change/{catalog,save,load-models,move-session,organize,favorites,hidden-workspaces,orphans,cache-rebuild,open-path}` routes, `agent/created` inheritance (preset/permission via public setters, model via Agent-scoped request override + `model/selection` event), model catalog via `modelController.catalog()` (fallback `sessionController.modelCatalog()`), batch archive/restore/delete, orphan detection, cache rebuild |
+| `client.js` | Client half: workspace activity sorting (with on-disk path activity rollup, input-driven), single `settings.section` page with Workspace Settings / Session Archive tabs, `contextMenus` contribution + `contextMenu.icon`, `shell.overlay` custom dialogs, favorite stars, workspace path badges, recent-conversations module |
 | `cordis.patch.yml` | Bundle patch (inserted into the profile plugin tree) |
 | `test/` | Offline checks (sorting, host-half, package metadata) |
 

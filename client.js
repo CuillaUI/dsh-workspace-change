@@ -169,6 +169,7 @@ window.__ModuleLoader__.load({
     }
 
     let catalogCache = null; // 最近一次目录响应（菜单当前态判断）
+    let settingsCtx = null; // 插件挂载时保存的 ctx，供 settings.section 组件读取会话快照（组件 props 不含 ctx）
     const refreshCatalog = async () => { try { catalogCache = await api('catalog'); return catalogCache; } catch { return null; } };
 
     async function copyText(text) {
@@ -197,7 +198,10 @@ window.__ModuleLoader__.load({
     }
 
     // —— 最近对话与目录辅助（纯函数）——
-    function recentSessions(sessionSnapshot, archivedIds, limit = 5) {
+    /** 归档面板标题：优先取会话快照真实标题，缺省回退 (未命名) */
+    const titleOfSession = (byId, id) => byId?.[id]?.title?.trim() || '(未命名)';
+
+    function recentSessions(sessionSnapshot, archivedIds, limit = 8) { // 默认条数 5 → 8（2026-12-24 用户要求）
       const archived = new Set(archivedIds ?? []);
       return (sessionSnapshot?.ids ?? [])
         .map((id) => {
@@ -534,9 +538,10 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', style: styles.button, onClick: onCancel }, '取消')));
     }
 
-    /** 工作区设置页：工作区列表 + 编辑表单 */
+    /** 工作区设置页（唯一设置入口）：一级页签「工作区设置 / 会话归档」 */
     function WorkspaceSettingsSection(props) {
       const { close } = props;
+      const [tab, setTab] = React.useState('workspaces'); // 默认工作区设置，会话归档在同一页切换
       const [catalog, setCatalog] = React.useState(null);
       const [editing, setEditing] = React.useState(null);
       const [error, setError] = React.useState('');
@@ -553,17 +558,22 @@ window.__ModuleLoader__.load({
         } catch (reason) { setError(String(reason)); }
       };
       if (catalog === null) return h('div', { style: styles.root }, error || '加载中…');
+      const tabs = h('div', { style: { display: 'flex', gap: 8, borderBottom: '1px solid var(--dsw-alias-border-l3, #e5e5e5)', paddingBottom: 6 } },
+        h('button', { type: 'button', style: { ...styles.button, fontWeight: tab === 'workspaces' ? 700 : 400 }, onClick: () => { setTab('workspaces'); setEditing(null); } }, '工作区设置'),
+        h('button', { type: 'button', style: { ...styles.button, fontWeight: tab === 'sessions' ? 700 : 400 }, onClick: () => setTab('sessions') }, '会话归档'));
+      if (tab === 'sessions') return h('div', { style: styles.root }, tabs, h(ArchiveSection, { ctx: settingsCtx }));
       if (editing !== null) {
         const workspace = catalog.workspaces.find((row) => row.workspaceId === editing);
         if (workspace === undefined) return null;
-        return h(WorkspaceEditForm, {
+        return h('div', { style: styles.root }, tabs, h(WorkspaceEditForm, {
           workspace,
           catalogs: { presets: catalog.presets, permissions: catalog.permissions, models: catalog.models },
           defaults: { preset: catalog.defaultPreset, permission: catalog.defaultPermission, model: catalog.defaultModel },
           onSave: save, onCancel: () => setEditing(null),
-        });
+        }));
       }
       return h('div', { style: styles.root },
+        tabs,
         error !== '' ? h('div', { style: { color: '#d33' } }, error) : null,
         catalog.workspaces.map((workspace) => h('div', { key: workspace.workspaceId, style: styles.row },
           h('span', { style: styles.rowTitle, title: workspace.path }, workspace.title),
@@ -573,8 +583,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 归档会话管理面板：页签 + 搜索 + 收藏 + 闲置整理 + 孤儿清理 + 缓存重建 */
-    function ArchiveSection(props) {
-      const { close } = props;
+    function ArchiveSection({ ctx }) {
       const [sessions, setSessions] = React.useState([]);
       const [favorites, setFavorites] = React.useState(new Set());
       const [query, setQuery] = React.useState('');
@@ -590,9 +599,10 @@ window.__ModuleLoader__.load({
         Promise.all([api('catalog'), api('favorites')]).then(([catalog, fav]) => {
           if (!alive) return;
           const archived = new Set(catalog?.archivedSessionIds ?? []);
-          setSessions((catalog?.workspaces ?? []).flatMap((ws) => (ws.sessionIds ?? []).map((id) => ({
-            id, title: '(未命名)', archived: archived.has(id), hiddenWs: ws.hidden === true,
-          }))));
+          const byId = ctx?.sessions?.list?.getSnapshot?.()?.byId ?? {}; // 真实会话标题来源；ctx 缺失时回退 (未命名) 而非崩溃
+          setSessions((catalog?.workspaces ?? []).flatMap((ws) => (ws.sessionIds ?? []).map((id) => {
+            return { id, title: titleOfSession(byId, id), archived: archived.has(id), hiddenWs: ws.hidden === true };
+          })));
           setFavorites(new Set(fav?.favoriteSessionIds ?? []));
         }).catch((reason) => { if (alive) setError(String(reason)); });
         return () => { alive = false; }; // 卸载取消
@@ -645,12 +655,13 @@ window.__ModuleLoader__.load({
         return true;
       });
       const rowStyle = { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 6 };
+      const subTabs = h('div', { style: { display: 'flex', gap: 8 } },
+        h('button', { type: 'button', style: tab === 'archived' ? { fontWeight: 700 } : null, onClick: () => setTab('archived') }, `已归档 (${sessions.filter((row) => row.archived).length})`),
+        h('button', { type: 'button', style: tab === 'active' ? { fontWeight: 700 } : null, onClick: () => setTab('active') }, `未归档 (${sessions.filter((row) => !row.archived).length})`));
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 } },
         error !== '' ? h('div', { style: { color: '#d33' } }, error) : null,
         message !== '' ? h('div', { style: { color: '#080' } }, message) : null,
-        h('div', { style: { display: 'flex', gap: 8 } },
-          h('button', { type: 'button', style: tab === 'archived' ? { fontWeight: 700 } : null, onClick: () => setTab('archived') }, '已归档'),
-          h('button', { type: 'button', style: tab === 'active' ? { fontWeight: 700 } : null, onClick: () => setTab('active') }, '未归档')),
+        subTabs,
         h('input', {
           type: 'text', placeholder: '搜索标题…', value: query,
           onChange: (e) => setQuery(e.target.value),
@@ -675,7 +686,7 @@ window.__ModuleLoader__.load({
               : h('button', { type: 'button', style: { fontSize: 12 }, onClick: () => { void organize('archive', [row.id], '归档'); } }, '归档'),
             h('button', { type: 'button', style: { fontSize: 12, color: '#d33' }, onClick: () => { void organize('delete', [row.id], '删除'); } }, '删除'))),
           visible.length === 0 ? h('li', { style: { fontSize: 12, opacity: 0.6 } }, '（空）') : null),
-        close !== undefined ? h('button', { type: 'button', onClick: close }, '关闭') : null);
+        null);
     }
 
     // —— 右键触发的 overlay 对话框 ——
@@ -835,6 +846,7 @@ window.__ModuleLoader__.load({
 
     /** 插件挂载入口 */
     function apply(ctx) {
+      settingsCtx = ctx; // 供设置页读取会话快照（slot 渲染不向组件传 ctx）
       void refreshCatalog();
       // —— 最近对话模块（DOM 注入工作区区块最上面）——
       try {
@@ -941,7 +953,6 @@ window.__ModuleLoader__.load({
         }, label);
       };
       slot('settings.section', 'dsh-workspace-change.settings-section', { id: 'workspace-change', order: 30, label: () => '工作区设置', locale: 'workspace-change', inject: () => ({}) }, WorkspaceSettingsSection);
-      slot('settings.section', 'dsh-workspace-change.archive-section', { id: 'workspace-change-archive', order: 31, label: () => '归档会话', locale: 'workspace-change', inject: () => ({}) }, ArchiveSection);
       slot('shell.overlay', 'dsh-workspace-change.move-dialog', { id: 'workspace-change-move-dialog', locale: 'workspace-change', inject: () => ({}) }, MoveSessionDialog);
       slot('shell.overlay', 'dsh-workspace-change.dialog', { id: 'workspace-change-dialog', locale: 'workspace-change', inject: () => ({}) }, WorkspaceSettingsDialog);
       ctx.slots.inject('contextMenu.icon', function* () {
@@ -1099,6 +1110,6 @@ window.__ModuleLoader__.load({
       }, 'dsh-workspace-change.unsubscribe');
     }
 
-    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow, orderedWorkspaceTree, visibleWorkspaceTree, ancestorKeys } };
+    return { apply, inject, __algo: { targetOrder, rollupActivity, pathHierarchy, maxSessionActivity, isNewActivity, applyOrder, recentSessions, currentWorkspaceRow, orderedWorkspaceTree, visibleWorkspaceTree, ancestorKeys, titleOfSession } };
   },
 });

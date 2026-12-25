@@ -32,7 +32,7 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 
 ### 归档会话管理（移植自 archive-manager）
 
-- **设置 → 归档会话**：双页签管理已归档/未归档会话——搜索（标题）、只看收藏、点击星标收藏/取消、恢复、归档、永久删除（二次确认）
+- **设置 → 工作区设置 → 会话归档**：单一设置入口内切换一级页签，双页签管理已归档/未归档会话——搜索（标题）、只看收藏、点击星标收藏/取消、恢复、归档、永久删除（二次确认）
 - **闲置整理**：设定闲置天数 → 预览候选 → 批量归档（自动保护收藏/当前/打开中/运行中/等待交互的会话）
 - **孤儿子代理清理**：检测母会话已删除的残留子代理，一键清理
 - **重建列表缓存**：会话标题等列表信息缺失时按需重建
@@ -48,7 +48,7 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 
 ### 设置入口
 
-- 设置 → **工作区设置** 页：工作区列表 + 设置摘要 + 编辑表单（改动即保存）
+- 设置 → **工作区设置** 页（唯一设置入口）：一级页签「工作区设置」（工作区列表 + 设置摘要 + 编辑表单，改动即保存）与「会话归档」（会话归档/恢复/删除、闲置整理、孤儿清理、缓存重建）
 - **右键工作区行 → "工作区设置"**：直入该工作区设置对话框（带图标，与原生菜单项同规格）
 
 ### 最近对话
@@ -102,12 +102,12 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 
 | 文件 | 职责 |
 |------|------|
-| `index.js` | 宿主半：JSON 存储（内存缓存 + 串行原子落盘）、`/api/workspace-change/*` 路由（catalog/save/load-models/move-session/organize/favorites/hidden-workspaces/orphans/cache-rebuild/open-path）、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、保存后已开会话切模型、归档批次/孤儿检测/缓存重建 |
-| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、最近对话模块、settings.section 设置页（工作区设置 / 归档会话）、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、收藏星标、工作区路径徽章 |
+| `index.js` | 宿主半：JSON 存储（内存缓存 + 串行原子落盘）、`/api/workspace-change/*` 路由（catalog/save/load-models/move-session/organize/favorites/hidden-workspaces/orphans/cache-rebuild/open-path）、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、模型目录取 `modelController.catalog()`（兼容旧 `sessionController.modelCatalog()`）、保存后已开会话切模型、归档批次/孤儿检测/缓存重建 |
+| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、最近对话模块、settings.section 单一设置页（工作区设置 / 会话归档两页签）、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、收藏星标、工作区路径徽章 |
 | `cordis.patch.yml` | bundle patch（profile 插件树插入） |
 | `test/` | 离线检查（工作区排序、宿主半、包元数据） |
 
-设计原则：只走公开 service 命令与 slot 契约（`ctx.workspaces`、`ctx.sessions`、`ctx.slots`、`ctx.contextMenus`、`ctx.llm.listModels`、`agentPresets`、`permissionPresets`），全部服务防御式取用；会话日志保持权威，插件只写标准事件。
+设计原则：只走公开 service 命令与 slot 契约（`ctx.workspaces`、`ctx.sessions`、`ctx.slots`、`ctx.contextMenus`、`ctx.llm.listModels`、`ctx.modelController`、`agentPresets`、`permissionPresets`），全部服务防御式取用；会话日志保持权威，插件只写标准事件。
 
 ## 离线检查
 
