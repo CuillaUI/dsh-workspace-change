@@ -30,16 +30,18 @@ window.__ModuleLoader__.load({
     // —— 活跃度排序（纯函数，__algo 导出供离线测试）——
     const normPath = (p) => String(p ?? '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase(); // 统一路径比较口径
 
-    /** 按磁盘路径推导 子工作区 → 直接父工作区（隔级不连） */
+    /** 按磁盘路径推导 子工作区 → 直接父工作区（隔级不连）；一次遍历同时缓存规范化路径 */
     function pathHierarchy(items) {
       const byPath = new Map(); // 规范化路径 → workspaceId
+      const keys = new Map(); // workspaceId → 规范化路径，避免后续重复 normPath
       for (const item of items) {
         const key = normPath(item.path);
+        keys.set(item.workspaceId, key); // 缓存归一化结果供排序与树构建复用
         if (key !== '') byPath.set(key, item.workspaceId);
       }
       const hierarchy = {};
       for (const item of items) {
-        const key = normPath(item.path);
+        const key = keys.get(item.workspaceId); // 复用缓存的规范化路径
         const slash = key.lastIndexOf('/');
         if (slash <= 0) continue; // 盘符根无父
         const parentId = byPath.get(key.slice(0, slash));
@@ -76,13 +78,12 @@ window.__ModuleLoader__.load({
         self.set(item.workspaceId, rank);
       }
       const rank = rollupActivity(self, hierarchy);
-      return items
-        .map((item, i) => [item.workspaceId, rank.get(item.workspaceId) ?? -Infinity, i])
-        .sort((a, b) => (b[1] - a[1]) || (a[2] - b[2]))
-        .map((e) => e[0]);
+      const order = items.map((item, i) => [item.workspaceId, rank.get(item.workspaceId) ?? -Infinity, i]);
+      order.sort((a, b) => (b[1] - a[1]) || (a[2] - b[2])); // 原地排序，省去一次中间数组分配
+      return order.map((e) => e[0]);
     }
 
-    /** 逆序归位：从尾部往前逐个 insertBefore 到后继之前 */
+    /** 逆序归位：从尾部往前逐个 insertBefore 到后继之前（保持串行，避免并发写乱宿主顺序） */
     async function applyOrder(workspaces, order) {
       for (let i = order.length - 1; i >= 1; i -= 1) await workspaces.insertBefore(order[i], order[i + 1]);
     }
@@ -203,15 +204,14 @@ window.__ModuleLoader__.load({
 
     function recentSessions(sessionSnapshot, archivedIds, limit = 8) { // 默认条数 5 → 8（2026-12-24 用户要求）
       const archived = new Set(archivedIds ?? []);
-      return (sessionSnapshot?.ids ?? [])
-        .map((id) => {
-          const s = sessionSnapshot?.byId?.[id];
-          if (s === undefined || s.origin === 'subagent' || archived.has(id) || s.blank === true) return null;
-          return { id, title: s.title?.trim() || '(未命名)', updatedAt: s.updatedAt };
-        })
-        .filter((row) => row !== null)
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, limit);
+      const rows = []; // 单趟收集合格行，省去 map+filter 的中间数组分配
+      for (const id of sessionSnapshot?.ids ?? []) {
+        const s = sessionSnapshot?.byId?.[id];
+        if (s === undefined || s.origin === 'subagent' || archived.has(id) || s.blank === true) continue;
+        rows.push({ id, title: s.title?.trim() || '(未命名)', updatedAt: s.updatedAt });
+      }
+      rows.sort((a, b) => b.updatedAt - a.updatedAt); // 原地倒序按最近活动排列
+      return rows.slice(0, limit);
     }
 
     function relativeTime(updatedAt) {
@@ -264,11 +264,19 @@ window.__ModuleLoader__.load({
     function orderedWorkspaceTree(workspaces) {
       const rows = [...(workspaces ?? [])].sort((a, b) =>
         (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
-      const keyOf = new Map(rows.map((row) => [row.workspaceId, dirKey(row.path)]));
-      const byKey = new Map(rows.map((row) => [dirKey(row.path), row]));
+      // 预计算每个工作区的规范化路径与祖先键，避免在父查找循环中重复 normPath 与 Map.get
+      const keyOf = new Map(); // workspaceId → 规范化路径
+      const ancestorsOf = new Map(); // workspaceId → 祖先键数组
+      const byKey = new Map(); // 规范化路径 → 行
+      for (const row of rows) {
+        const key = dirKey(row.path); // 每行只规范化一次
+        keyOf.set(row.workspaceId, key);
+        ancestorsOf.set(row.workspaceId, ancestorKeys(key));
+        byKey.set(key, row);
+      }
       /** 找某工作区最近的已注册父工作区 id */
       const parentIdOf = (row) => {
-        for (const ancestor of ancestorKeys(keyOf.get(row.workspaceId) ?? '')) {
+        for (const ancestor of ancestorsOf.get(row.workspaceId) ?? []) {
           const parent = byKey.get(ancestor);
           if (parent !== undefined && parent.workspaceId !== row.workspaceId) return parent.workspaceId;
         }
@@ -408,6 +416,83 @@ window.__ModuleLoader__.load({
       recentContainer = container;
       renderRecentModule();
       return true;
+    }
+
+    // —— 侧栏导航折叠（全局面板导航行让位工作区）——
+    // 导航行（任务工作台/插件/自动化任务/定时任务/…）是宿主原生 React 渲染，
+    // 插件不移动其 DOM 节点（会与 React 兄弟节点失配）：只注入一个开关按钮 +
+    // 属性驱动的 CSS 规则，折叠后整块导航隐藏，纵向空间让给工作区列表。
+    const NAV_COLLAPSE_KEY = 'dsh-workspace-change:navCollapse:v1'; // 折叠状态 localStorage 键
+    const NAV_CSS_ID = 'dsh-wsc-nav-collapse-style'; // 折叠样式 style 元素 id
+    // 折叠后 nav 的所有子元素隐藏，只留下开关按钮（*:not 排除开关自身）
+    const NAV_CSS = 'nav[data-dsh-wsc-nav-collapsed] > *:not([data-dsh-wsc-nav-toggle]){display:none !important;}';
+    let navCollapsed = false; // 折叠状态（localStorage 持久化）
+    let navToggleEl = null; // 开关按钮 DOM
+
+    /** 读取持久化的折叠状态（异常/缺失默认展开） */
+    function readNavCollapsed() {
+      try { return JSON.parse(localStorage.getItem(NAV_COLLAPSE_KEY) ?? '{}')?.collapsed === true; }
+      catch { return false; }
+    }
+
+    /** 写入折叠状态（localStorage 异常静默，状态退化为仅内存） */
+    function writeNavCollapsed(value) {
+      try { localStorage.setItem(NAV_COLLAPSE_KEY, JSON.stringify({ collapsed: value })); }
+      catch { /* 隐私模式/配额满：仅内存态 */ }
+    }
+
+    /** 找侧栏导航列表（工作区区块之外的全局面板 nav；窄栏模式宿主会移除滚动容器属性，此时不注入） */
+    function findNavList() {
+      const scoped = document.querySelector('[data-sidebar-scrollport] nav[aria-label]');
+      if (scoped !== null) return scoped; // 宽栏：限定侧栏滚动容器内
+      return document.querySelector('nav[aria-label]'); // 兜底：宿主未挂滚动容器属性时按文档序取首个导航列表
+    }
+
+    /** 注入折叠开关到导航列表最前（幂等：已注入直接复用；nav 未就绪返回 false） */
+    function injectNavToggle() {
+      const nav = findNavList();
+      if (nav === null) return false;
+      if (navToggleEl !== null && navToggleEl.parentElement === nav) return true; // 已注入且未脱离
+      if (navToggleEl !== null) navToggleEl.remove(); // 旧按钮脱离后清理
+      if (document.getElementById(NAV_CSS_ID) === null) { // 折叠样式只注入一次
+        const style = document.createElement('style');
+        style.id = NAV_CSS_ID;
+        style.textContent = NAV_CSS;
+        document.head.appendChild(style);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-dsh-wsc-nav-toggle', '');
+      btn.style.cssText = 'display:flex;align-items:center;gap:8px;width:calc(100% - 20px);'
+        + 'margin:0 10px 2px;padding:0 10px;height:32px;border:none;border-radius:var(--dsw-radius-md,8px);'
+        + 'background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:13px;'
+        + 'cursor:pointer;text-align:left;';
+      btn.addEventListener('click', () => { setNavCollapsed(!navCollapsed); });
+      nav.insertBefore(btn, nav.firstChild);
+      navToggleEl = btn;
+      return true;
+    }
+
+    /** 应用折叠状态：写/删 nav 属性（CSS 规则接管隐藏），同步开关文案（比对后写，防观察器自激） */
+    function syncNavCollapse() {
+      const nav = findNavList();
+      if (nav !== null) {
+        if (navCollapsed) nav.setAttribute('data-dsh-wsc-nav-collapsed', '');
+        else nav.removeAttribute('data-dsh-wsc-nav-collapsed');
+      }
+      if (navToggleEl !== null) {
+        const label = navCollapsed ? '▸ 展开导航' : '▾ 收起导航';
+        if (navToggleEl.textContent !== label) navToggleEl.textContent = label; // 相同文案零写入
+        const tip = navCollapsed ? '展开侧栏导航（全面恢复）' : '收起侧栏导航，给工作区让出空间';
+        if (navToggleEl.title !== tip) navToggleEl.title = tip;
+      }
+    }
+
+    /** 用户点击开关：更新状态、持久化并同步 DOM */
+    function setNavCollapsed(collapsed) {
+      navCollapsed = collapsed;
+      writeNavCollapsed(collapsed);
+      syncNavCollapse();
     }
 
     // —— 共用样式与对话框框架 ——
@@ -848,6 +933,22 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       settingsCtx = ctx; // 供设置页读取会话快照（slot 渲染不向组件传 ctx）
       void refreshCatalog();
+      // —— 全域 DOM 自愈合并：一个观察器 + 帧调度，替代三处独立 subtree 观察 ——
+      let domScheduled = false; // 同帧去重标志
+      const domTasks = new Set(); // 每帧待执行自愈任务集合
+      const domHandlers = new Set(); // 已注册的自愈回调（统一观察器分发）
+      const scheduleDom = (task) => {
+        domTasks.add(task); // 合并同帧内多个观察回调
+        if (domScheduled) return;
+        domScheduled = true;
+        requestAnimationFrame(() => { // 每帧最多扫描一次，降低 DOM 频繁变更时的回调开销
+          domScheduled = false;
+          const tasks = [...domTasks];
+          domTasks.clear();
+          for (const run of tasks) run();
+        });
+      };
+      const onDomChange = () => { for (const handler of domHandlers) scheduleDom(handler); }; // 唯一观察器入口
       // —— 最近对话模块（DOM 注入工作区区块最上面）——
       try {
         recentRenderCtx = ctx;
@@ -855,23 +956,24 @@ window.__ModuleLoader__.load({
         const offSessions = ctx.sessions.list.subscribe(refresh);
         const offWorkspaces = ctx.workspaces.list.subscribe(refresh);
         injectRecentModule(ctx);
-        const observer = new MutationObserver(() => { // 容器晚出现/被清出 DOM 时自愈
+        const recentHandler = () => { // 容器晚出现/被清出 DOM 时自愈（统一观察器 + 帧调度）
           if (recentContainer === null) {
             if (document.querySelector('[data-slot="sidebar.workspaces"]') !== null) injectRecentModule(ctx);
           } else if (!document.contains(recentContainer)) {
             recentContainer = null;
             injectRecentModule(ctx);
           }
-        });
-        observer.observe(document.documentElement, { childList: true, subtree: true });
+        };
+        domHandlers.add(recentHandler);
         let tries = 0;
-        const retry = setInterval(() => { // 兜底重试：3 秒内每 500ms 一次
+        const retry = setInterval(() => { // 兜底重试：注入成功立即停表，最多 3 秒
           if (recentContainer !== null || tries >= 6) { clearInterval(retry); return; }
           tries += 1;
           injectRecentModule(ctx);
+          if (recentContainer !== null) clearInterval(retry); // 成功即停，避免空转轮询
         }, 500);
         ctx.effect(() => () => {
-          offSessions(); offWorkspaces(); observer.disconnect(); clearInterval(retry);
+          offSessions(); offWorkspaces(); domHandlers.delete(recentHandler); clearInterval(retry);
           if (recentContainer !== null) recentContainer.remove();
           recentContainer = null;
         }, 'dsh-workspace-change.recent-sessions');
@@ -909,17 +1011,41 @@ window.__ModuleLoader__.load({
             row.appendChild(star);
           }
         };
-        const observer = new MutationObserver(() => { injectStars(); });
-        observer.observe(document.documentElement, { childList: true, subtree: true });
+        const starsHandler = injectStars; // 星标自愈任务（同帧合并）
+        domHandlers.add(starsHandler);
         const offStarSessions = ctx.sessions.list.subscribe(() => { injectStars(); paintStars(); });
         injectStars();
         paintStars();
         ctx.effect(() => () => {
-          offStarSessions(); observer.disconnect();
+          offStarSessions(); domHandlers.delete(starsHandler);
           for (const [row] of starRows) { const star = row.querySelector('[data-wsc-star]'); if (star !== null) star.remove(); }
           starRows.clear();
         }, 'dsh-workspace-change.favorite-stars');
       } catch (error) { console.warn('[dsh-workspace-change] 收藏星标初始化失败：', error); }
+
+      // —— 侧栏导航折叠开关（全局面板导航行让位工作区）——
+      try {
+        navCollapsed = readNavCollapsed(); // 读取持久化状态
+        injectNavToggle(); // 首注入（未就绪时返回 false，由观察器/重试兜底）
+        const navHandler = () => { // nav 晚出现/开关被 React 重渲染清掉时自愈
+          if (navToggleEl === null || !navToggleEl.isConnected) injectNavToggle();
+          syncNavCollapse(); // 折叠属性被清掉时按状态补回
+        };
+        domHandlers.add(navHandler);
+        let navTries = 0;
+        const navTimer = setInterval(() => { // 兜底重试：注入成功立即停表，最多 3 秒
+          if ((navToggleEl !== null && navToggleEl.isConnected) || navTries >= 6) { clearInterval(navTimer); return; }
+          navTries += 1;
+          injectNavToggle();
+          if (navToggleEl !== null && navToggleEl.isConnected) clearInterval(navTimer); // 成功即停
+        }, 500);
+        ctx.effect(() => () => {
+          domHandlers.delete(navHandler); clearInterval(navTimer);
+          if (navToggleEl !== null) navToggleEl.remove();
+          navToggleEl = null;
+          document.getElementById(NAV_CSS_ID)?.remove(); // 折叠样式随插件卸载清理
+        }, 'dsh-workspace-change.nav-collapse');
+      } catch (error) { console.warn('[dsh-workspace-change] 导航折叠初始化失败：', error); }
 
       // —— 活跃度排序：快照订阅 + 键盘解锁 ——
       const onSnapshot = () => {
@@ -1082,26 +1208,32 @@ window.__ModuleLoader__.load({
         }
         injectComposerBadge(ctx);
         const offComposerSessions = ctx.sessions.list.subscribe(() => renderComposerBadge());
-        const composerObserver = new MutationObserver(() => { // 自愈：seat 重建/徽章脱离/会话切换
+        const composerHandler = () => { // 自愈：seat 重建/徽章脱离/会话切换
           if (composerBadgeEl === null || !composerBadgeEl.isConnected) {
             injectComposerBadge(ctx);
             return;
           }
           renderComposerBadge();
-        });
-        composerObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-conversation-session'] });
+        };
+        domHandlers.add(composerHandler);
         let composerTries = 0;
-        const composerTimer = setInterval(() => { // 兜底重试：3 秒内每 500ms 一次
+        const composerTimer = setInterval(() => { // 兜底重试：注入成功立即停表，最多 3 秒
           if ((composerBadgeEl !== null && composerBadgeEl.isConnected) || composerTries >= 6) { clearInterval(composerTimer); return; }
           composerTries += 1;
           injectComposerBadge(ctx);
+          if (composerBadgeEl !== null && composerBadgeEl.isConnected) clearInterval(composerTimer); // 成功即停
         }, 500);
         ctx.effect(() => () => {
-          offComposerSessions(); composerObserver.disconnect(); clearInterval(composerTimer);
+          offComposerSessions(); domHandlers.delete(composerHandler); clearInterval(composerTimer);
           if (composerBadgeEl !== null) composerBadgeEl.remove();
           composerBadgeEl = null;
         }, 'dsh-workspace-change.composer-badge');
       } catch (error) { console.warn('[dsh-workspace-change] 对话框工作区徽章初始化失败：', error); }
+
+      // —— 唯一全域 DOM 观察器：分发三处自愈回调，由帧调度器合并执行 ——
+      const domObserver = new MutationObserver(onDomChange);
+      domObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-conversation-session', 'data-sidebar-scrollport'] });
+      ctx.effect(() => () => { domObserver.disconnect(); domHandlers.clear(); domTasks.clear(); }, 'dsh-workspace-change.dom-observer');
 
       ctx.effect(() => () => { // 插件卸载清理
         offWorkspaces(); offSessions();

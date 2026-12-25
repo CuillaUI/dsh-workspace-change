@@ -92,8 +92,17 @@ export function normalizeStore(raw) {
   if (isObject(raw.workspaces)) {
     for (const [key, value] of Object.entries(raw.workspaces)) {
       if (!isObject(value)) continue;
-      const model = normalizeModel(value.model);
-      if (model === undefined) continue;
+      // 内联模型形状校验（与 normalizeModel 同规则），减少启动全量归一的函数调用开销
+      let model = null; // null = 继承默认
+      const rawModel = value.model;
+      if (rawModel !== null && rawModel !== undefined) {
+        if (typeof rawModel !== 'object') continue; // 非对象形状非法，丢弃该工作区记录
+        const provider = typeof rawModel.provider === 'string' ? rawModel.provider.trim() : '';
+        const name = typeof rawModel.model === 'string' ? rawModel.model.trim() : '';
+        if (provider === '' || name === '') continue; // provider/model 缺失，丢弃该工作区记录
+        const effort = typeof rawModel.reasoningEffort === 'string' ? rawModel.reasoningEffort.trim() : '';
+        model = effort === '' ? { provider, model: name } : { provider, model: name, reasoningEffort: effort };
+      }
       const resolved = normalizePathKey(value.path) ?? normalizePathKey(key);
       if (resolved === undefined) continue;
       store.workspaces[resolved] = {
@@ -135,13 +144,27 @@ export function mayApplyValue(current, globalDefault, lastApplied) {
   return lastApplied !== undefined && current === lastApplied;
 }
 
-/** delivery-accepted 事件里的旧会话 id 重定向到新会话 id */
+/**
+ * delivery-accepted 事件里的旧会话 id 重定向到新会话 id
+ * 性能优化：无命中事件时直接复用原数组，避免复制整个事件日志与逐事件对象分配
+ */
 export function rewriteSessionReferences(events, sourceSessionId, targetSessionId) {
-  return events.map((event) => {
-    if (event?.type !== 'session-log-deepseek/delivery-accepted') return event;
-    if (event.data?.sessionId !== sourceSessionId) return event;
-    return { ...event, data: { ...event.data, sessionId: targetSessionId } };
-  });
+  let first = -1; // 首个命中事件下标，未命中时保持 -1 以便零分配返回
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i];
+    if (event?.type === 'session-log-deepseek/delivery-accepted' && event.data?.sessionId === sourceSessionId) {
+      first = i; // 命中即记录位置，后续只从此处开始复制
+      break;
+    }
+  }
+  if (first === -1) return events; // 无需改写：复用原数组，省去全量 map/GC
+  const out = events.slice(); // 仅在存在命中时浅拷贝数组，未命中项保持原引用
+  for (let i = first; i < out.length; i += 1) {
+    const event = out[i];
+    if (event?.type !== 'session-log-deepseek/delivery-accepted' || event.data?.sessionId !== sourceSessionId) continue;
+    out[i] = { ...event, data: { ...event.data, sessionId: targetSessionId } }; // 仅替换命中事件对象
+  }
+  return out;
 }
 
 /**
@@ -158,11 +181,21 @@ export function summaryProjectionsOf(events) {
   for (const event of events ?? []) { // 逐事件折叠
     if (event === null || typeof event !== 'object') continue; // 坏事件跳过
     if (typeof event.seq === 'number' && event.seq > maxSeq) maxSeq = event.seq; // 记录最大序号
-    if (event.type === 'turn/start') blank = false; // 有回合即非空白
-    if (event.type === 'user/message' && event.data?.source?.kind === 'user' && typeof event.time === 'number') {
-      lastPromptAt = Math.max(lastPromptAt, event.time); // 最近人类消息时间
+    switch (event.type) { // 按类型单次分派，减少每事件对无关类型的重复字符串比较
+      case 'turn/start':
+        blank = false; // 有回合即非空白
+        break;
+      case 'user/message':
+        if (event.data?.source?.kind === 'user' && typeof event.time === 'number') {
+          lastPromptAt = Math.max(lastPromptAt, event.time); // 最近人类消息时间
+        }
+        break;
+      case 'session/title':
+        if (typeof event.data?.title === 'string') title = event.data.title; // 最新标题
+        break;
+      default:
+        break;
     }
-    if (event.type === 'session/title' && typeof event.data?.title === 'string') title = event.data.title; // 最新标题
   }
   const values = { sessionListMetadata: { blank, lastPromptAt: lastPromptAt > 0 ? lastPromptAt : null } }; // 列表元数据投影
   if (title !== null) values.title = title; // 有标题才带 title 键
@@ -234,6 +267,7 @@ export async function moveSessionToWorkspace(ctx, request) {
   try {
     const handle = await ctx.sessionPersistence.create(header, { inheritedEventCount });
     try {
+      // 新会话事件日志必须完整写入（无命中改写也不能跳过 append），仅省去 rewrite 的全量数组拷贝
       if (events.length > 0) await handle.append(events);
       await handle.flush();
     } finally {
@@ -336,14 +370,14 @@ async function organizeSessions(ctx, request) {
   return await runSessionBatch(request.sessionIds, async (id) => {
     if (!canOrganizeSession(kind, id, archived, snapshot)) return false;
     if (kind === 'archive') await registry.archiveSession(id);
-    else if (kind === 'delete') await deleteSession(ctx, id);
+    else if (kind === 'delete') await deleteSession(ctx, id, snapshot); // 复用已取快照，避免重复遍历会话清单
     else await registry.unarchiveSession(id);
     return true;
   });
 }
 
 /** 永久删除会话：flush → 摘除登记 → 投影缓存 → 级联子代理 → 清工件 → 清收藏 → 广播 */
-export async function deleteSession(ctx, sessionId) {
+export async function deleteSession(ctx, sessionId, snapshot) {
   if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error('sessionId is invalid');
   const sessions = ctx.get('sessions');
   const cache = ctx.get('sessionProjectionCache');
@@ -359,10 +393,10 @@ export async function deleteSession(ctx, sessionId) {
   }
   try { if (cache?.requireTable?.delete) await cache.requireTable().delete(sessionId); }
   catch (error) { ctx.logger?.warn?.(`delete: projection cache failed: ${String(error)}`); }
-  // 级联删除子代理（parentSession 指向本会话）
-  const snapshot = await hostSessionSnapshot(ctx);
-  for (const id of snapshot.ids) {
-    const header = snapshot.byId[id]?.header;
+  // 级联删除子代理（parentSession 指向本会话）；优先复用调用方快照，独立调用时才重新获取
+  const cascadeSnapshot = snapshot ?? await hostSessionSnapshot(ctx);
+  for (const id of cascadeSnapshot.ids) {
+    const header = cascadeSnapshot.byId[id]?.header;
     if (header?.parentSession !== sessionId || header?.origin !== 'subagent') continue;
     try {
       const childLive = typeof sessions?.get === 'function' ? sessions.get(id) : undefined;
@@ -705,7 +739,7 @@ export function apply(ctx) {
     const presets = ctx.get('agentPresets');
     if (presets !== undefined) {
       try {
-        const catalog = await presetCatalog(true);
+        const catalog = await presetCatalog(); // 使用 30 秒缓存，避免批量创建 agent 时逐个强制刷新远程目录
         const target = entry.preset ?? catalog.defaultPreset;
         const current = agentPresetOf(session);
         if (typeof target === 'string' && target !== '' && current !== target && mayApplyValue(current, catalog.defaultPreset, last?.preset)) {
@@ -813,6 +847,7 @@ export function apply(ctx) {
       if (workspaceId === '') throw new ApiError('bad-request', 'workspaceId is required');
       const workspace = (ctx.get('workspaceRegistry')?.list?.() ?? []).find((row) => String(row.id) === workspaceId);
       if (workspace === undefined) throw new ApiError('workspace/not-found', `workspace "${workspaceId}" was not found`);
+      // 单次构建目录供校验与返回，保存后仅增量更新该工作区条目，避免二次全量目录构建
       const catalog = await buildCatalog();
       let normalized;
       try { normalized = normalizeRequestedSettings(request.settings, catalog); }
@@ -824,9 +859,19 @@ export function apply(ctx) {
       else data.workspaces[key] = { workspaceId, path: workspace.path, ...normalized, updatedAt: new Date().toISOString() };
       await persist();
       await refreshModelIndex();
+      // 保存可能改变 preset 选择，作废旧 preset 缓存，保证后续新建 agent 立刻看到新目录
+      presetCacheAt = 0;
       const applied = await applyToWorkspaceBlankSessions(workspace.path);
       const switched = await applyModelToLiveSessions(workspace.path, normalized.model);
-      return { catalog: await buildCatalog(), applied, switched };
+      // 仅更新本次保存的工作区行，其余目录字段（预设/权限/模型/收藏等）原样复用
+      const updated = catalog.workspaces.map((row) => row.workspaceId === workspaceId
+        ? {
+          ...row,
+          settings: { ...normalized, model: normalized.model },
+          configured: normalized.preset !== null || normalized.permission !== null || normalized.model !== null,
+        }
+        : row);
+      return { catalog: { ...catalog, workspaces: updated }, applied, switched };
     }
     if (method === 'load-models') {
       const provider = typeof request.provider === 'string' ? request.provider.trim() : '';

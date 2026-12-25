@@ -91,6 +91,10 @@ const log = [
 check(rewriteSessionReferences(log, 'old-1', 'new-1')[0], { type: 'session-log-deepseek/delivery-accepted', data: { sessionId: 'new-1' } }, '源标记重定向到新会话');
 check(rewriteSessionReferences(log, 'old-1', 'new-1')[1].data.sessionId, 'other', '他会话标记不动');
 check(rewriteSessionReferences(log, 'old-1', 'new-1')[2].type, 'user/message', '普通事件不动');
+const noHit = rewriteSessionReferences(log, 'absent', 'new-1');
+check(noHit === log, true, '无命中事件时复用原事件数组（零拷贝）');
+const hit = rewriteSessionReferences(log, 'old-1', 'new-1');
+check(hit !== log && hit[0].data.sessionId === 'new-1' && hit[1] === log[1], true, '命中时仅复制命中事件对象');
 
 // —— 列表摘要投影（移动后客户端列表立即显示会话名） ——
 const proj = summaryProjectionsOf([

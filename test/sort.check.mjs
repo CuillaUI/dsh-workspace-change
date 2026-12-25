@@ -245,7 +245,26 @@ check(clientSource.includes('function renderComposerBadge()'), true, '对话框�
 check(clientSource.includes('dsh-workspace-change.composer-badge'), true, '对话框徽章卸载清理注册存在');
 check(clientSource.includes("seat.closest('[data-conversation-session]')"), true, '徽章从 DOM 拿会话 id（data-conversation-session）');
 check(clientSource.includes('(row.sessionIds ?? []).includes(domSessionId)'), true, '徽章按工作区 sessionIds 定位会话所属工作区');
-check(clientSource.includes("attributeFilter: ['data-conversation-session']"), true, '观察器监听会话切换属性变化');
+check(clientSource.includes("attributeFilter: ['data-conversation-session', 'data-sidebar-scrollport']"), true, '观察器监听会话切换与侧栏宽窄属性变化');
+
+check(clientSource.includes('const domObserver = new MutationObserver(onDomChange);'), true, '全域 DOM 观察器合并为单一实例');
+check(clientSource.includes('requestAnimationFrame(() => { // 每帧最多扫描一次'), true, 'DOM 自愈回调由帧调度器合并');
+check(clientSource.includes('if (recentContainer !== null) clearInterval(retry);'), true, '最近对话兜底轮询在注入成功后立即停止');
+check(clientSource.includes('if (composerBadgeEl !== null && composerBadgeEl.isConnected) clearInterval(composerTimer);'), true, '对话框徽章兜底轮询在注入成功后立即停止');
+
+// —— 静态回归：侧栏导航折叠（开关注入 / 属性驱动隐藏 / 持久化 / 防观察器自激 / 卸载清理）——
+check(clientSource.includes('nav[data-dsh-wsc-nav-collapsed] > *:not([data-dsh-wsc-nav-toggle])'), true, '折叠 CSS 规则：隐藏 nav 全部子元素但留开关');
+check(clientSource.includes('display:none !important'), true, '折叠样式用 !important 压过原生行样式');
+check(clientSource.includes("const scoped = document.querySelector('[data-sidebar-scrollport] nav[aria-label]')"), true, '导航列表锚点：优先侧栏滚动容器内的 nav[aria-label]');
+check(clientSource.includes("attributeFilter: ['data-conversation-session', 'data-sidebar-scrollport']"), true, '观察器监听侧栏宽窄切换（折叠侧栏后开关自动回来）');
+check(clientSource.includes('data-dsh-wsc-nav-toggle'), true, '折叠开关自标记存在');
+check(clientSource.includes('dsh-workspace-change:navCollapse:v1'), true, '折叠状态 localStorage 键存在');
+check(clientSource.includes('function readNavCollapsed()'), true, '折叠状态读取函数存在');
+check(clientSource.includes('function injectNavToggle()'), true, '开关注入函数存在（幂等）');
+check(clientSource.includes('function syncNavCollapse()'), true, '状态同步函数存在（比对后写）');
+check(clientSource.includes('dsh-workspace-change.nav-collapse'), true, '导航折叠卸载清理注册存在');
+check(clientSource.includes('if (navToggleEl.textContent !== label) navToggleEl.textContent = label'), true, '开关文案比对后写（防观察器自激）');
+check(clientSource.includes('document.getElementById(NAV_CSS_ID)?.remove()'), true, '折叠样式随插件卸载清理');
 
 // —— 活动探测与解锁 ——
 check(maxSessionActivity({ byId: { a: { updatedAt: 100 }, b: { updatedAt: 300 }, c: { updatedAt: 200 } } }), 300, '活动探测：取所有会话 updatedAt 的最大值');

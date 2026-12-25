@@ -62,6 +62,12 @@ Community plugin, not an official DeepSeek AI product.
 - Sessions with running work, subagent sessions, blank sessions and archived sessions cannot be moved; the moved session appears in the sidebar immediately (no refresh needed).
 - Read-only shortcut area: it does not change conversations' directory ownership or workspace grouping.
 
+### Sidebar navigation collapse
+
+- The "Global panels" navigation area at the top of the sidebar (task workbench / plugins / automation tasks / schedules / running tasks / pending / context insights / code review / skill center / Purge / more… — every plugin contributes its launcher there) can be collapsed with a toggle injected at the top of the list: "Collapse navigation".
+- When collapsed, the whole navigation block is hidden (the toggle stays), giving the vertical space back to the workspace list; the collapse state persists across restarts (localStorage key `dsh-workspace-change:navCollapse:v1`).
+- The toggle re-injects itself if the host re-renders the list, and the plugin cleans up both the button and its stylesheet on unload.
+
 ## Installation
 
 Requires DSH `>=0.2.2-rc.5 <0.4.0-0` (Web UI + plugin support).
