@@ -1,13 +1,40 @@
 ---
 display_name: DSH 工作区统一设置插件
 display_name_en: DSH Workspace Change
-description_zh: DSH 工作区插件：按活跃度自动排序工作区（子目录活跃度上卷），支持每工作区默认设置与右键设置入口。
-description_en: Sorts DSH workspaces by activity with child activity rolled up, plus per-workspace defaults and a right-click settings shortcut.
+description_zh: DSH 工作区插件：按活跃度自动排序工作区（子目录活跃度上卷），虚拟文件夹收纳早期会话，支持每工作区默认设置与右键设置入口。
+description_en: Sorts DSH workspaces by activity with child activity rolled up, virtual folders to tuck away older sessions, plus per-workspace defaults and a right-click settings shortcut.
 author: CuillaUI
 homepage: cuillaui.github.io
 ---
 
 # CHANGELOG
+
+2026-12-26 17:00(北京时间) 路径冲突支持合并并删除原工作区（1.1.72 → 1.1.73）：编辑工作区填新路径如果已属于另一个工作区（如 MakenoteMD → SnapMD），先给出「目标路径已有工作区」确认条；确认后原工作区全部会话日志首帧 cwd 改写为目标路径、会话目录并入目标工作区目录键，目标工作区 `sessionIds` 追加这些会话，原工作区从 `tables.workspaces` 与 `global.workspaceIds` 删除（defaultWorkspaceId 同步改指目标），重启 DSH 生效。`host.check` 新增 3 项、`sort.check` 新增 3 项静态回归；隔离副本端到端合并模拟（5 文件 + 会话日志 + 目录键 + 删除源记录）全通过；仅同步本机 desktop profile 待用户实测，暂不发布平台。
+
+2026-12-26 16:45(北京时间) 工作区设置支持修改文件夹路径（1.1.71 → 1.1.72）：编辑工作区表单新增「文件夹路径」输入框，改名/迁移后填新目录保存即可，先保存 preset/权限/模型设置再调 `POST /api/workspace-change/change-workspace-path` 迁移——校验新路径绝对、存在、为目录且未被其它工作区占用，改写宿主 `workspace.json` 的 `path` 与该工作区所有会话日志首帧 `header.cwd`、搬运会话存储目录（`projectKey` 与压缩 zstd 帧规则对齐宿主），同时迁移插件设置存储键并写 `*.wsc-backup-*` 备份与完成标记；成功后提示重启 DSH 让侧栏生效。`host.check` 新增 6 项路径/帧校验用例、`sort.check` 新增 4 项静态回归，隔离副本端到端模拟（workspace.json + zstd 日志头 + 会话目录）全通过；仅同步本机 desktop profile 副本待用户实测，暂不发布平台。
+
+2026-12-26 16:20(北京时间) 虚拟文件夹沉底与创建时间排序（1.1.70 → 1.1.71）：文件夹头从紧跟工作区行改为追加到父工作区区块末尾（本区会话之后），同父工作区多个文件夹按 `createdAt` 升序排列，新建的排在最下面。归属会话折叠/展开逻辑不变。`test/folders.check.mjs` 24 项 + jsdom 端到端（沉底、按创建时间追加）通过；已同步本机 desktop profile 副本。
+
+2026-12-26 16:20(北京时间) 虚拟文件夹右键改名与默认展开（1.1.69 → 1.1.70）：新建文件夹不再默认折叠（折叠态键升 v2 清空旧默认折叠状态），放进去的会话展开可见、点击文件夹头折叠收起；文件夹头新增右键菜单「重命名 / 删除文件夹」（宿主右键菜单不认虚拟 DOM 头），保留双击改名；改名提交后即时恢复名字显示，空名/未改取消，Esc 取消。修正渲染重绘吞掉改名输入框的问题。`test/folders.check.mjs` 23 项 + jsdom 端到端（默认展开/右键改名/折叠收起与展开恢复）通过；已同步本机 desktop profile 副本。
+
+2026-12-26 16:12(北京时间) 重建虚拟文件夹可见性（1.1.68 → 1.1.69）：根因是此前把文件夹头 append 到 `groupSection` 末尾并强加 `display:flex` + `order:900`，而宿主 `WorkspaceBrowser` 的 `groupSection` 是普通块容器，头被排到该工作区所有会话之后、沉出侧栏滚动视口（取证 `head-present rectTop:1140`，UIA/OCR 均无头）。重写渲染：头紧跟工作区行插入（HoverCard 包裹层之后），不改原生容器布局、不写 flex/order；归属会话按折叠态隐藏包裹层；右键新建默认折叠，拖入会话即刻收纳；工作区收起时文件夹头跟随隐藏。移除诊断轮 TEST 徽章、`dom-diag` 路由与取证上报。修正 `FOLDER_CSS` 缺失的闭合花括号；`test/folders.check.mjs` 22 项 + jsdom 真实 DOM 烟雾检查通过；已同步本机 desktop profile 副本。
+
+2026-12-26 15:50(北京时间) 代码精简（1.1.67 → 1.1.68）：纯内部重构、行为不变、四个离线检查零改动全绿。宿主半：散落三处的动态 import（rm/spawn/appendFile+tmpdir+join）收敛为顶部静态导入；normalizeStore 复用 normalizeModel 取消内联模型校验重复（单源规则，函数调用开销在现代引擎可忽略，回退 1.1.58 的过度优化）；readWebJson/readNodeJson 提取公共 parseBodyText；save 分支去掉 `{ ...normalized, model: normalized.model }` 冗余展开；agent/created 与启动循环改 void+catch 一行流。客户端半：删 dirKey 别名（= normPath，调用点直用）；提取 readStored 统一 readConfig/readNavCollapsed/readFolderCollapsed 三处 localStorage 读取；提取 postJson 统一 folderApi/reportDomDiag/打开目录三处手写 fetch JSON；提取 armInput（解锁窗口）、clearMoveTimers（移动对话框三处定时器清理）、RECENT_HEADER_STYLE/RECENT_ROW_BASE（渲染样式常量）；escapeHtml 改单正则替换。诊断轮（TEST 徽章/dom-diag 取证）按用户排障进度原样保留
+
+2026-12-26 16:45(北京时间) 渲染链路二元判定（1.1.66 → 1.1.67）：日志已排除三种可能——folder-unmatched 未出现（workspaceId 口径一致）、head-missing-after-append 未出现（append 后头存活）、head-present 显示 hidden:false/display:flex/真实矩形（日志实例里头可见）。用户仍不可见 → 嫌疑收敛到「用户看的窗口 ≠ 写日志的窗口」（apply-entered 出现两次=两个实例，可能其中一个跑浏览器缓存的旧代码或折叠态不同）。本轮做二元判定：文件夹头加黄底「TEST」徽章（用户看到=其窗口渲染链路通，问题是感知/折叠态；看不到=其窗口跑的不是这份代码）；每条诊断带 boot 实例指纹 + tag 标记，head-present 补 wsCollapsed 字段
+
+2026-12-26 16:20(北京时间) 虚拟文件夹渲染实证与 append 后回读取证（1.1.64 → 1.1.66）：诊断日志证实渲染全通（48 工作区行/48 区块/文件夹 9→14 数据在、folder-api-ok 记录创建成功）但用户不可见——数据层与渲染执行层均无问题，嫌疑收敛到：① 文件夹 workspaceId 与行 key 对不上（渲染盲区）② append 后被宿主重渲染清除 ③ append 了但被 CSS 隐藏/位置异常。新增取证：folder-unmatched（文件夹归属对不上任何行时上报样本）、append 后回读 head-present/head-missing（hidden/computed display/getBoundingClientRect/容器 display 与 flexDirection，首个有文件夹的工作区，只报一次、跳过节流）
+
+2026-12-26 16:35(北京时间) 文件夹可见性取证（1.1.65 → 1.1.66）：用户反馈重启后仍看不到新建的文件夹——清空 store 里 14 个「新建文件夹」（直接改文件，宿主内存随重启消亡），并补决定性诊断：renderOneWorkspaceFolders 渲染后逐个检查文件夹头真实可见性（offsetParent===null 或矩形宽高为 0 视为不可见），不可见时上报头 HTML 片段 + 区块标签/类名（head-invisible，10 秒节流）。上一轮 painted=48 只证明 appendChild 执行，不证明在可视区——若 append 进了 React 会重建/隐藏的包装层，头就在但看不见，本轮日志直接给出答案
+
+2026-12-26 16:20(北京时间) 修复新建文件夹界面闪动（1.1.64 → 1.1.65）：用户实测右键"新建文件夹"界面闪动、误以为没落盘——取证证实数据层正常（settings.json 已存 11 个文件夹、渲染诊断 48 区块全部画头），根因在渲染时序：文件夹头注入后被原生重渲染清出 DOM，原自愈路径走 rAF 帧调度，下一帧才补画，这个"缺失一帧"窗口就是肉眼可见的闪动。修复：全域观察器入口 onDomChange 增加同步补画——检测到登记表里的头 parentElement===null（被原生重建拆掉）时立即同步 renderFolders（观察器回调先于浏览器绘制执行，窗口压到零），rAF 帧调度保留为兜底；无关节点变动时零开销跳过
+
+2026-12-26 16:00(北京时间) 虚拟文件夹首次拉取静默失败修复（1.1.63 → 1.1.64）：诊断日志证实 apply-entered 后无任何渲染诊断——folderApi('list') 首次拉取被 catch 静默吞掉（folderData 永远空，重试定时器只重渲染不补拉，数据空就永远空）。修复：folderApi 成功/失败都上报取证（folder-api-ok/fail 带 action 与错误信息）；重试定时器数据为空时补拉 list（500ms×6）；renderFolders 每次调用上报全量快照（工作区行数/画头区块数/文件夹数/容器兜底）
+
+2026-12-26 15:40(北京时间) 虚拟文件夹渲染排障取证（1.1.62 → 1.1.63）：1.1.62 修复后用户实测仍不显示——从 app.asar 解包 DSH 0.3.0 源码取证确认：group.key = workspaceId（行选择器匹配无问题）、workspace/session 行均外套 HoverCard、区块为 groupSection div（会话行同区块）；用户当前为 workspace-tree 分组模式（localStorage groupBy="workspace-tree"），走 SessionTree 渲染分支。新增决定性诊断：客户端 reportDomDiag 把容器/行/区块取证 POST 到 /api/workspace-change/dom-diag，宿主落盘 %TEMP%\dsh-workspace-change-dom-diag.log；容器选择器失效时全页面兜底找工作区行
+
+2026-12-26 15:10(北京时间) 重建虚拟文件夹（1.1.60 → 1.1.61）：右键工作区"新建文件夹"（纯虚拟不落盘），拖早期会话进文件夹收纳，文件夹头点击折叠（localStorage 持久化）、双击改名、悬停 ✕ 删除（会话回到未归组）、拖回工作区头移出；会话 cwd 与磁盘路径全程不变（DSH 无改 cwd 的 API）；渲染纪律沿用 v1.1.17/22 事故教训（观察器只进帧调度、渲染比对后写、只 append 注入头不动原生节点、自定义 MIME 隔离原生拖拽排序）；刻意不做文件夹活跃度排序（旧版 v1.1.19-28 反复出问题被移除的根源，本次只做纯收纳）；新增 /api/workspace-change/folders 路由（list/create/rename/delete/assign）、folders/sessionFolders 存储字段、test/folders.check.mjs 20 项；package/sort/host/folders 全套离线检查通过
+2026-12-26 15:20(北京时间) 修复虚拟文件夹不显示（1.1.61 → 1.1.62）：用户实测右键新建成功（数据落盘 3 个文件夹）但侧栏无文件夹头——根因 ①：apply() 首拉 folderApi('list') 时 folderRenderCtx 尚未赋值（null 守卫挡掉全部重渲染，后续创建/归组重渲染全部静默失败）；②：区块定位用 wsRow.parentElement 直接当区块，若工作区行外套 HoverCard span（v1.1.22 取证结构）则文件夹头 append 进 span 不可见。修复：apply 先绑定 folderRenderCtx 再首拉；区块定位改为向上找到同时含会话行的祖先；渲染加 console.info 诊断（workspace 行数/画头区块数/文件夹数）
 
 2026-12-25 20:45(北京时间) 文档补全发布（1.1.59 功能不变，仅说明文件随包更新）：README(.en) 架构表补侧栏导航折叠、配置节补 `dsh-workspace-change:navCollapse:v1` 键；RELEASE.md 市场状态更新为 awesome 已收录（上游 sha 133f8c1 核验）；HANDOFF 追加 1.1.59 节与发布脚本四坑记录；用户明确要求 GitHub 与 npm 说明同步更新，故按规则 +0.0.1 重发
 

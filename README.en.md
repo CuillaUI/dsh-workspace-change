@@ -45,6 +45,8 @@ Community plugin, not an official DeepSeek AI product.
 - New blank sessions in that workspace inherit all defaults; an explicit choice inside a session always wins.
 - **Load models button**: pick a provider in the model selector and click "Load" to fetch that provider's currently available models in real time (bypassing the host's lazy catalog).
 - **Saves take effect immediately**: after saving a workspace model, all already-open sessions in that workspace switch to the new model at once.
+- **Edit folder path**: change the "Folder path" field in the edit form (for example after renaming the on-disk directory from ViNote to ReelEcho). Saving migrates that workspace's session logs and session directory with full history preserved; restart DSH to apply.
+- **Merge on path conflict**: if the new path already belongs to another workspace (for example MakenoteMD → SnapMD), confirm to merge all sessions of the current workspace into the target workspace and delete the current workspace; restart DSH to apply.
 
 ### Settings entry
 
@@ -67,6 +69,13 @@ Community plugin, not an official DeepSeek AI product.
 - The "Global panels" navigation area at the top of the sidebar (task workbench / plugins / automation tasks / schedules / running tasks / pending / context insights / code review / skill center / Purge / more… — every plugin contributes its launcher there) can be collapsed with a toggle injected at the top of the list: "Collapse navigation".
 - When collapsed, the whole navigation block is hidden (the toggle stays), giving the vertical space back to the workspace list; the collapse state persists across restarts (localStorage key `dsh-workspace-change:navCollapse:v1`).
 - The toggle re-injects itself if the host re-renders the list, and the plugin cleans up both the button and its stylesheet on unload.
+
+### Virtual folders (session tuck-away)
+
+- **Right-click a workspace row** → "New folder": a purely virtual folder (nothing on disk, no workspace registered); a session's cwd and disk path never change
+- **Drag older sessions onto a folder header** to tuck them into the group; **drag back onto the workspace header** to take them out; click the header to **collapse** (tucked sessions hide, the workspace list gets shorter), **double-click the name to rename**, hover **✕ to delete** (sessions return to ungrouped)
+- Sessions inside a folder sink below that workspace's freshest sessions (display-layer order only); the collapse state persists across restarts (localStorage key `dsh-workspace-change:folderCollapse:v1`)
+- Folder headers match the native row look; they hide together with a collapsed workspace and re-inject after host re-renders
 
 ## Installation
 

@@ -1,12 +1,14 @@
 /**
  * DSH 工作区插件 · 宿主
- * 每工作区会话默认设置（preset / 权限 / 模型+力度）/ 归档批次 / 孤儿清理 / 缓存重建 / 移动会话 / 打开工作区目录
+ * 每工作区会话默认设置（preset / 权限 / 模型+力度）/ 归档批次 / 孤儿清理 / 缓存重建 / 移动会话 / 打开工作区目录 / 虚拟文件夹（会话收纳）
  * API 前缀 /api/workspace-change；存储 $DSH_HOME/storages/workspace-change/settings.json
  */
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { constants as fsConstants, copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 export const inject = ['webServer', 'workspaceRegistry', 'sessionPersistence', 'sessionQuery'];
 
@@ -16,6 +18,7 @@ const BODY_LIMIT = 256 * 1024;
 const SESSION_CACHE_LIMIT = 800;
 const SESSION_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const FOLDER_DEFAULT_NAME = '新建文件夹'; // 右键新建文件夹时的缺省名
 
 const warn = (...args) => console.warn('[dsh-workspace-change]', ...args);
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -29,13 +32,248 @@ export function normalizePathKey(input) {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
+/** 工作区新路径校验：必须绝对、已存在且为目录，且未被其它工作区占用 */
+export async function validateWorkspacePath(input, registry, currentWorkspaceId, allowConflict = false) {
+  const raw = typeof input === 'string' ? input.trim() : '';
+  const key = normalizePathKey(raw);
+  if (key === undefined) throw new ApiError('bad-request', 'workspace path is not usable');
+  if (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(raw)) {
+    throw new ApiError('bad-request', 'workspace path must be fully qualified');
+  }
+  if (process.platform !== 'win32' && !raw.startsWith('/')) {
+    throw new ApiError('bad-request', 'workspace path must be fully qualified');
+  }
+  if (/[\x00-\x1f<>|"?*]/.test(raw)) {
+    throw new ApiError('bad-request', 'workspace path contains invalid characters');
+  }
+  const info = await stat(raw).catch(() => undefined);
+  if (!allowConflict && (info === undefined || !info.isDirectory())) {
+    // 归档/隐藏只改注册表不动磁盘目录；路径不存在时提示同名已注册目录，避免填错父目录
+    const wanted = basename(raw.replace(/[\\/]+$/, '')).toLowerCase();
+    const hint = wanted === '' ? undefined : (registry?.list?.() ?? []).map((row) => row.path)
+      .find((p) => typeof p === 'string' && basename(p.replace(/[\\/]+$/, '')).toLowerCase() === wanted);
+    throw new ApiError('path/not-found', `目录 "${raw}" 不存在（归档不会删除磁盘目录）${hint === undefined ? '' : `；是否想填 "${hint}"？`}`);
+  }
+  const canonical = await realpath(raw).catch(() => undefined);
+  const canonicalKey = normalizePathKey(canonical) ?? key;
+  if (!allowConflict) {
+    for (const row of registry?.list?.() ?? []) {
+      if (String(row.id) === String(currentWorkspaceId)) continue;
+      if (normalizePathKey(row.path) === canonicalKey || normalizePathKey(row.path) === key) {
+        throw new ApiError('path/conflict', `directory "${raw}" is already registered as another workspace`);
+      }
+    }
+  }
+  return canonical ?? raw;
+}
+
+/** 查找与目标路径冲突的其它工作区（供合并模式定位目标工作区） */
+export function findWorkspaceByPath(registry, path, excludeId) {
+  const key = normalizePathKey(path);
+  if (key === undefined) return undefined;
+  return (registry?.list?.() ?? []).find((row) => String(row.id) !== String(excludeId)
+    && normalizePathKey(row.path) === key);
+}
+
+/** Zstd 拼接帧首帧边界（与宿主 dsh-session-persistence-jsonl/src/zstd.ts 同规则） */
+export function scanZstdFrames(buffer) {
+  const magic = 0xFD2FB528;
+  let offset = 0;
+  while (offset < buffer.length) {
+    const start = offset;
+    if (buffer.length - offset < 4 || buffer.readUInt32LE(offset) !== magic) break;
+    offset += 4;
+    if (offset === buffer.length) break;
+    const descriptor = buffer.readUInt8(offset++);
+    if ((descriptor & 0x18) !== 0) break;
+    const contentSizeFlag = descriptor >>> 6;
+    const singleSegment = (descriptor & 0x20) !== 0;
+    const checksum = (descriptor & 0x04) !== 0;
+    const dictionaryBytes = (descriptor & 0x03) === 3 ? 4 : (descriptor & 0x03);
+    const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
+    offset += (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
+    let last = false;
+    while (offset + 3 <= buffer.length) {
+      const blockHeader = buffer.readUIntLE(offset, 3);
+      offset += 3;
+      const type = (blockHeader >>> 1) & 0x03;
+      if (type === 0x03) break;
+      offset += type === 0x01 ? 1 : (blockHeader >>> 3);
+      if ((blockHeader & 1) !== 0) { last = true; break; }
+    }
+    if (!last) break;
+    if (checksum) offset += 4;
+    return { start, end: offset };
+  }
+  throw new Error('cannot locate a complete zstd frame in session log');
+}
+
+/** 按旧/新 cwd 生成会话目录键（与宿主 projectKey 同规则） */
+export function projectKey(cwd) {
+  let readable = '';
+  let separatorRun = false;
+  for (let i = 0; i < cwd.length; i += 1) {
+    const ch = cwd[i];
+    if (ch === '/' || ch === '\\' || ch === ':') {
+      if (!separatorRun) readable += '-';
+      separatorRun = true;
+    } else if (ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)) {
+      readable += ch;
+      separatorRun = false;
+    } else {
+      readable += `~${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+      separatorRun = false;
+    }
+  }
+  return `--${(readable.replace(/^-+/, '') || 'root').slice(0, 251)}--`;
+}
+
+/** 计算会话存储根：$DSH_HOME/sessions，回退 ~/.dsh/sessions */
+function sessionsRoot() {
+  const home = process.env.DSH_HOME?.trim();
+  return join(home ? resolve(home) : join(homedir(), '.dsh'), 'sessions');
+}
+
+/** 以 O_EXCL 原子占用备份标记，避免并发迁移互相覆盖 */
+async function writeMarkerOnce(file, body) {
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify(body, null, 2), { flag: 'wx' });
+}
+
+/** 改写会话日志首帧 header.cwd（仅首行，按原 zstd 帧边界重压） */
+async function rewriteSessionHeaderCwd(filePath, oldCwd, newCwd) {
+  const compressed = await readFile(filePath);
+  const frame = scanZstdFrames(compressed);
+  const plaintext = zstdDecompressSync(compressed.subarray(frame.start, frame.end)).toString('utf8');
+  const lines = plaintext.split('\n');
+  const header = JSON.parse(lines[0]);
+  if (header?.type !== 'session' || header.cwd === undefined) return false;
+  if (normalizePathKey(header.cwd) !== normalizePathKey(oldCwd)) return false;
+  header.cwd = newCwd;
+  lines[0] = JSON.stringify(header);
+  const next = Buffer.from(lines.join('\n'), 'utf8');
+  const rebuilt = Buffer.concat([
+    zstdCompressSync(next, { params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 } }),
+    compressed.subarray(frame.end),
+  ]);
+  const temp = `${filePath}.wsc-tmp-${process.pid}`;
+  await writeFile(temp, rebuilt, { flag: 'wx' });
+  await rename(temp, filePath);
+  return true;
+}
+
+/**
+ * 工作区改名/迁移路径：同步改宿主 workspace.json、会话日志首帧 cwd 和会话存储目录。
+ * 会写 marker 与 workspace.json 备份；失败保留备份路径供回滚，成功后宿主需重启加载新路径。
+ */
+export async function relocateWorkspacePath(ctx, request) {
+  const registry = ctx.get('workspaceRegistry');
+  const workspaceId = typeof request?.workspaceId === 'string' ? request.workspaceId.trim() : '';
+  const workspace = (registry?.list?.() ?? []).find((row) => String(row.id) === workspaceId);
+  if (workspace === undefined) throw new ApiError('workspace/not-found', `workspace "${workspaceId}" was not found`);
+  const oldPath = workspace.path;
+  const merge = request?.merge === true;
+  const conflict = findWorkspaceByPath(registry, request?.path, workspaceId);
+  if (conflict !== undefined && !merge) {
+    throw new ApiError('path/conflict', `directory "${request.path}" is already registered as workspace "${conflict.title ?? conflict.path}"`);
+  }
+  const newPath = await validateWorkspacePath(request?.path, registry, workspaceId, merge);
+  const oldKey = normalizePathKey(oldPath);
+  const newKey = normalizePathKey(newPath);
+  if (oldKey === newKey) return { workspaceId, oldPath, newPath, changed: 0, sessions: 0 };
+  const home = process.env.DSH_HOME?.trim() ? resolve(process.env.DSH_HOME.trim()) : join(homedir(), '.dsh');
+  const workspaceFile = join(home, 'storages', 'workspace.json');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const marker = join(home, 'storages', 'workspace-change', `relocate-${workspaceId}-${stamp}.json`);
+  await writeMarkerOnce(marker, { workspaceId, oldPath, newPath, merge, targetWorkspaceId: conflict?.id, createdAt: new Date().toISOString(), completed: false });
+  const backup = `${workspaceFile}.wsc-backup-${stamp}`;
+  await copyFile(workspaceFile, backup);
+  const sessionIds = [...(workspace.sessionIds ?? [])];
+  let changed = 0;
+  let sessions = 0;
+  const root = sessionsRoot();
+  const oldDir = join(root, projectKey(oldPath));
+  const newDir = join(root, projectKey(conflict?.path ?? newPath));
+  for (const id of sessionIds) {
+    const log = join(oldDir, id, 'session.v4.jsonl.zstd');
+    const info = await stat(log).catch(() => undefined);
+    if (info === undefined || !info.isFile()) continue;
+    sessions += 1;
+    const cwd = conflict?.path ?? newPath;
+    if (await rewriteSessionHeaderCwd(log, oldPath, cwd)) changed += 1;
+  }
+  if (sessions > 0) {
+    await mkdir(newDir, { recursive: true });
+    for (const id of sessionIds) {
+      const from = join(oldDir, id);
+      const to = join(newDir, id);
+      if (await stat(from).then((s) => s.isDirectory(), () => false)) {
+        await rm(to, { recursive: true, force: true });
+        await rename(from, to);
+      }
+    }
+    await rm(oldDir, { recursive: true, force: true }).catch(() => {});
+  }
+  const targetId = conflict !== undefined ? String(conflict.id) : undefined;
+  await rewriteWorkspaceStore(workspaceFile, (data) => {
+    const record = data?.tables?.workspaces?.[workspaceId];
+    const target = targetId === undefined ? undefined : data?.tables?.workspaces?.[targetId];
+    if (record?.path === undefined && target === undefined) return undefined;
+    if (target !== undefined) {
+      // 合并：会话并入目标工作区，删除源工作区记录与排序项（写前按原始 global 顺序重建）
+      const merged = [...new Set([...(target.sessionIds ?? []), ...(record?.sessionIds ?? [])])];
+      target.sessionIds = merged;
+      target.updatedAt = new Date().toISOString();
+      delete data.tables.workspaces[workspaceId];
+      if (Array.isArray(data?.global?.workspaceIds)) {
+        data.global.workspaceIds = data.global.workspaceIds.filter((id) => String(id) !== workspaceId);
+      }
+      if (data?.global?.defaultWorkspaceId === workspaceId) {
+        data.global.defaultWorkspaceId = targetId;
+      }
+    } else {
+      record.path = newPath;
+      record.updatedAt = new Date().toISOString();
+    }
+    return data;
+  });
+  const data = await store();
+  const oldStoreKey = normalizePathKey(oldPath);
+  const newStoreKey = normalizePathKey(newPath);
+  if (oldStoreKey !== undefined && data.workspaces[oldStoreKey] !== undefined) {
+    if (targetId !== undefined) {
+      delete data.workspaces[oldStoreKey];
+      await persist();
+    } else {
+      data.workspaces[newStoreKey] = { ...data.workspaces[oldStoreKey], path: newPath, updatedAt: new Date().toISOString() };
+      delete data.workspaces[oldStoreKey];
+      await persist();
+    }
+  }
+  await writeFile(marker, JSON.stringify({ workspaceId, oldPath, newPath, merge, targetWorkspaceId: targetId, createdAt: stamp, completed: true, sessions, changed, backup }, null, 2));
+  return { workspaceId, oldPath, newPath, merge, targetWorkspaceId: targetId, mergedSessionIds: targetId === undefined ? [] : sessionIds, changed, sessions, backup };
+}
+
+/** 原子覆盖 workspace.json（写前做结构校验，失败保留原文件） */
+async function rewriteWorkspaceStore(file, mutate) {
+  const current = JSON.parse(await readFile(file, 'utf8'));
+  const next = mutate(current);
+  if (next === undefined) return false;
+  const nextText = JSON.stringify(next, null, 2);
+  JSON.parse(nextText);
+  const temp = `${file}.wsc-tmp-${process.pid}`;
+  await writeFile(temp, nextText, { flag: 'wx' });
+  await rename(temp, file);
+  return true;
+}
+
 /** 存储文件位置：$DSH_HOME 或 ~/.dsh 之下 */
 export function storeFile() {
   const home = process.env.DSH_HOME?.trim();
   return join(home ? resolve(home) : join(homedir(), '.dsh'), 'storages', 'workspace-change', 'settings.json');
 }
 
-const emptyStore = () => ({ version: STORE_VERSION, workspaces: {}, sessions: {}, favorites: {}, hiddenWorkspaces: {} });
+const emptyStore = () => ({ version: STORE_VERSION, workspaces: {}, sessions: {}, favorites: {}, hiddenWorkspaces: {}, folders: {}, sessionFolders: {} });
 
 /** 模型选择形状校验（null = 继承默认；undefined = 形状非法） */
 export function normalizeModel(value) {
@@ -92,17 +330,8 @@ export function normalizeStore(raw) {
   if (isObject(raw.workspaces)) {
     for (const [key, value] of Object.entries(raw.workspaces)) {
       if (!isObject(value)) continue;
-      // 内联模型形状校验（与 normalizeModel 同规则），减少启动全量归一的函数调用开销
-      let model = null; // null = 继承默认
-      const rawModel = value.model;
-      if (rawModel !== null && rawModel !== undefined) {
-        if (typeof rawModel !== 'object') continue; // 非对象形状非法，丢弃该工作区记录
-        const provider = typeof rawModel.provider === 'string' ? rawModel.provider.trim() : '';
-        const name = typeof rawModel.model === 'string' ? rawModel.model.trim() : '';
-        if (provider === '' || name === '') continue; // provider/model 缺失，丢弃该工作区记录
-        const effort = typeof rawModel.reasoningEffort === 'string' ? rawModel.reasoningEffort.trim() : '';
-        model = effort === '' ? { provider, model: name } : { provider, model: name, reasoningEffort: effort };
-      }
+      const model = normalizeModel(value.model); // null = 继承默认；undefined = 形状非法，丢弃该记录
+      if (model === undefined) continue;
       const resolved = normalizePathKey(value.path) ?? normalizePathKey(key);
       if (resolved === undefined) continue;
       store.workspaces[resolved] = {
@@ -124,6 +353,26 @@ export function normalizeStore(raw) {
       if (typeof value === 'boolean' && id !== '') store.hiddenWorkspaces[id] = value;
     }
   }
+  // 虚拟文件夹（会话收纳）：只存分组元数据，会话 cwd 与磁盘路径全程不变
+  if (isObject(raw.folders)) {
+    for (const [id, value] of Object.entries(raw.folders)) {
+      if (!isObject(value)) continue;
+      const workspaceId = typeof value.workspaceId === 'string' ? value.workspaceId : '';
+      const name = normalizeFolderName(value.name);
+      if (workspaceId === '' || name === undefined) continue;
+      store.folders[id] = {
+        id, workspaceId, name,
+        createdAt: typeof value.createdAt === 'number' ? value.createdAt : 0,
+      };
+    }
+  }
+  if (isObject(raw.sessionFolders)) {
+    for (const [sessionId, folderId] of Object.entries(raw.sessionFolders)) {
+      if (typeof folderId !== 'string' || folderId === '') continue;
+      if (!SESSION_ID_PATTERN.test(sessionId)) continue;
+      store.sessionFolders[sessionId] = folderId; // 悬空引用由客户端渲染前过滤
+    }
+  }
   if (isObject(raw.sessions)) {
     const now = Date.now();
     for (const [id, value] of Object.entries(raw.sessions)) {
@@ -134,6 +383,21 @@ export function normalizeStore(raw) {
     }
   }
   return store;
+}
+
+/** 虚拟文件夹名字清洗：去首尾空白、压缩内部空白；空串或超 60 字返回 undefined（非法名） */
+export function normalizeFolderName(raw) {
+  const name = typeof raw === 'string' ? raw.trim().replace(/\s+/g, ' ') : '';
+  if (name === '' || name.length > 60) return undefined;
+  return name;
+}
+
+/** 新建文件夹请求校验：工作区必须已注册、名字合法（缺省用默认名）；返回清洗后的名字或抛错 */
+export function validateFolderCreate(request, workspaceExists) {
+  const workspaceId = typeof request?.workspaceId === 'string' ? request.workspaceId.trim() : '';
+  if (workspaceId === '' || !workspaceExists(workspaceId)) throw new Error('workspaceId is invalid');
+  const name = normalizeFolderName(request?.name) ?? FOLDER_DEFAULT_NAME;
+  return { workspaceId, name };
 }
 
 /** 当前值可被工作区值覆盖（不 stomping 用户显式选择） */
@@ -410,7 +674,6 @@ export async function deleteSession(ctx, sessionId, snapshot) {
   try {
     const persistence = ctx.get('sessionPersistence');
     const locations = typeof persistence?.list === 'function' ? await persistence.list() : [];
-    const { rm } = await import('node:fs/promises');
     for (const row of locations) {
       const target = row?.location?.path;
       if (row?.header?.id !== sessionId || typeof target !== 'string' || target === '') continue;
@@ -787,9 +1050,7 @@ export function apply(ctx) {
   }
 
   // —— 事件与启动 ——
-  ctx.on('agent/created', async ({ agent }) => {
-    try { await applyToAgent(agent, 'created'); } catch (error) { warn(`agent/created hook failed: ${String(error)}`); }
-  });
+  ctx.on('agent/created', ({ agent }) => { void applyToAgent(agent, 'created').catch((error) => warn(`agent/created hook failed: ${String(error)}`)); });
   ctx.on('agent/disposed', ({ agent }) => {
     modelOverrides.get(agent.id)?.();
     modelOverrides.delete(agent.id);
@@ -798,9 +1059,7 @@ export function apply(ctx) {
   void (async () => {
     await store();
     await refreshModelIndex();
-    for (const agent of ctx.get('agents')?.list?.() ?? []) {
-      try { await applyToAgent(agent, 'startup'); } catch {}
-    }
+    for (const agent of ctx.get('agents')?.list?.() ?? []) void applyToAgent(agent, 'startup').catch(() => {});
   })();
 
   // —— 保存后的会话应用 ——
@@ -867,12 +1126,13 @@ export function apply(ctx) {
       const updated = catalog.workspaces.map((row) => row.workspaceId === workspaceId
         ? {
           ...row,
-          settings: { ...normalized, model: normalized.model },
+          settings: normalized,
           configured: normalized.preset !== null || normalized.permission !== null || normalized.model !== null,
         }
         : row);
       return { catalog: { ...catalog, workspaces: updated }, applied, switched };
     }
+    if (method === 'change-workspace-path') return await relocateWorkspacePath(ctx, request);
     if (method === 'load-models') {
       const provider = typeof request.provider === 'string' ? request.provider.trim() : '';
       if (provider === '') throw new ApiError('bad-request', 'provider is required');
@@ -913,6 +1173,47 @@ export function apply(ctx) {
       return { hiddenWorkspaceIds: Object.keys(data.hiddenWorkspaces) };
     }
     if (method === 'orphans') return { orphans: await discoverOrphanSubagents(ctx) };
+    if (method === 'folders') {
+      const data = await store();
+      const action = typeof request.action === 'string' ? request.action : 'list';
+      if (action === 'list') return { folders: Object.values(data.folders), sessionFolders: data.sessionFolders };
+      if (action === 'create') {
+        const { workspaceId, name } = validateFolderCreate(request, (id) => (ctx.get('workspaceRegistry')?.list?.() ?? []).some((row) => String(row.id) === id));
+        const folder = { id: randomUUID(), workspaceId, name, createdAt: Date.now() };
+        data.folders[folder.id] = folder;
+        await persist();
+        return { folders: Object.values(data.folders), sessionFolders: data.sessionFolders };
+      }
+      if (action === 'rename') {
+        const folderId = typeof request.folderId === 'string' ? request.folderId.trim() : '';
+        const name = normalizeFolderName(request.name);
+        if (folderId === '' || data.folders[folderId] === undefined || name === undefined) throw new Error('folderId/name is invalid');
+        data.folders[folderId].name = name;
+        await persist();
+        return { folders: Object.values(data.folders), sessionFolders: data.sessionFolders };
+      }
+      if (action === 'delete') {
+        const folderId = typeof request.folderId === 'string' ? request.folderId.trim() : '';
+        if (folderId === '' || data.folders[folderId] === undefined) throw new Error('folderId is invalid');
+        delete data.folders[folderId];
+        for (const [sessionId, assigned] of Object.entries(data.sessionFolders)) {
+          if (assigned === folderId) delete data.sessionFolders[sessionId]; // 只解散归属，不碰会话
+        }
+        await persist();
+        return { folders: Object.values(data.folders), sessionFolders: data.sessionFolders };
+      }
+      if (action === 'assign') {
+        const sessionId = typeof request.sessionId === 'string' ? request.sessionId.trim() : '';
+        const folderId = typeof request.folderId === 'string' ? request.folderId.trim() : '';
+        if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error('sessionId is invalid');
+        if (folderId !== '' && data.folders[folderId] === undefined) throw new Error('folderId is invalid');
+        if (folderId === '') delete data.sessionFolders[sessionId]; // folderId 为空串 = 移出文件夹
+        else data.sessionFolders[sessionId] = folderId;
+        await persist();
+        return { folders: Object.values(data.folders), sessionFolders: data.sessionFolders };
+      }
+      throw new ApiError('bad-request', `unknown folders action "${action}"`);
+    }
     if (method === 'cache-rebuild') return await rebuildSessionCache(ctx, request);
     if (method === 'open-path') { // 客户端徽章点击：在系统文件管理器中打开工作区目录
       const raw = typeof request.path === 'string' ? request.path.trim() : '';
@@ -923,7 +1224,6 @@ export function apply(ctx) {
       if (workspace === undefined) throw new ApiError('path/not-allowed', 'path is not a registered workspace');
       const st = await stat(workspace.path).catch(() => undefined);
       if (st === undefined || !st.isDirectory()) throw new ApiError('path/not-found', 'workspace directory does not exist');
-      const { spawn } = await import('node:child_process');
       const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
       const child = spawn(cmd, [workspace.path], { detached: true, stdio: 'ignore' });
       child.unref();
@@ -933,8 +1233,8 @@ export function apply(ctx) {
   }
 
   const routes = [
-    'catalog', 'save', 'load-models', 'move-session', 'organize', 'favorites',
-    'hidden-workspaces', 'orphans', 'cache-rebuild', 'open-path',
+    'catalog', 'save', 'change-workspace-path', 'load-models', 'move-session', 'organize', 'favorites',
+    'hidden-workspaces', 'orphans', 'folders', 'cache-rebuild', 'open-path',
   ].map((method) => ({ method, path: `${API_PREFIX}/${method}` }));
 
   const connection = ctx.get('connection');
@@ -989,12 +1289,16 @@ function sanitizeError(error) {
 const jsonResponse = (value) => Response.json({ ok: true, value });
 const errorResponse = (error) => { const result = sanitizeError(error); return Response.json(result.body, { status: result.status }); };
 
+/** 空请求体按 {} 处理；非法 JSON 统一抛 bad-request（Web/Node 两种适配器共用） */
+function parseBodyText(text) {
+  if (text.trim() === '') return {};
+  try { return JSON.parse(text); } catch { throw new ApiError('bad-request', 'request body is not valid JSON'); }
+}
+
 async function readWebJson(request) {
   const length = Number(request.headers.get('content-length') ?? '0');
   if (Number.isFinite(length) && length > BODY_LIMIT) throw new ApiError('bad-request', 'request body is too large', 413);
-  const text = await request.text();
-  if (text.trim() === '') return {};
-  try { return JSON.parse(text); } catch { throw new ApiError('bad-request', 'request body is not valid JSON'); }
+  return parseBodyText(await request.text());
 }
 
 function writeNodeJson(response, status, body) {
@@ -1013,9 +1317,7 @@ async function readNodeJson(request) {
     if (total > BODY_LIMIT) throw new ApiError('bad-request', 'request body is too large', 413);
     chunks.push(buffer);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
-  if (text.trim() === '') return {};
-  try { return JSON.parse(text); } catch { throw new ApiError('bad-request', 'request body is not valid JSON'); }
+  return parseBodyText(Buffer.concat(chunks).toString('utf8'));
 }
 
 /** Node 请求来源校验（同源才放行） */

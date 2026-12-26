@@ -282,5 +282,15 @@ check(titleOfSession({ a: { title: '  真实标题  ' } }, 'a'), '真实标题',
 check(titleOfSession({ a: { title: '  ' } }, 'a'), '(未命名)', '空标题回退 (未命名)');
 check(titleOfSession({}, 'missing'), '(未命名)', '快照缺失回退 (未命名)');
 
+// —— 工作区设置页文件夹路径编辑与迁移反馈（静态回归） ——
+check(clientSource.includes("const [path, setPath] = React.useState(workspace.path)"), true, '编辑表单含路径状态');
+check(clientSource.includes("api('change-workspace-path', {"), true, '保存触发路径迁移 API');
+check(clientSource.includes('文件夹路径（改名或迁移后在此修改，保存后重启 DSH）'), true, '路径输入带重启说明');
+check(clientSource.includes('路径已更新，请重启 DSH 让侧栏与新路径生效'), true, '路径迁移成功给出重启提示');
+check(clientSource.includes('merge: mergeTarget !== null'), true, '冲突时先询问合并确认');
+check(clientSource.includes('确认合并并删除原工作区'), true, '提供合并并删除原工作区按钮');
+check(clientSource.includes('merge: true'), true, '确认后带 merge 参数调用迁移 API');
+check(clientSource.includes('是否想填'), true, '目标目录不存在时提取同名目录纠正提示');
+
 if (failed > 0) process.exit(1);
 console.log('活跃度 + 最近对话 + 静态回归检查全部通过');

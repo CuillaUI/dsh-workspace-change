@@ -331,3 +331,72 @@ G2（组内 updatedAt）结论：原生默认 `orderBy:'updated'` 已满足"最�
 - **发布脚本修复（同日）**：publish.py 四个 Windows 坑——① subprocess 不认 npm.ps1，加 `resolve_cmd` 用 shutil.which 解析绝对路径；② node 目录无扩展名 npm（sh 脚本）触发 WinError 193，命中无扩展名时改优先 .cmd/.exe；③ `git diff --cached --quiet` 在 capture=True 下拿到的是 stdout 文本而非退出码（`"" == 0` 恒 False，无改动也硬跑 commit），改 capture=False；④ 市场投稿 PUT 已存在文件不带 sha 必 422，先 GET 取 sha 再 PUT。技能双位置已同步
 - **文档**：README(.en) 功能小节/架构表/配置键、RELEASE.md 市场状态、HANDOFF 本节；纯文档改动按发布规则不单独 commit，随下次代码改动一并提交
 
+
+## 虚拟文件夹重建（2026-12-26，v1.1.61）
+
+> v1.1.29 曾整体移除虚拟文件夹（连续多轮修复无效、用户决定删除）；本次按**纯收纳**语义重建，砍掉旧版反复出问题的活跃度混排。
+
+- **需求**：工作区几十条会话大多是早期会话不需要看到 → 右键工作区新建虚拟文件夹 → 把不想看到的会话拖进去 → 折叠后收纳，工作区目录变短
+- **关键取舍**：纯虚拟不落盘不注册工作区；会话 cwd/磁盘路径全程不变（`attachSession` 校验不可变，全库无改 cwd API）；**不做文件夹活跃度排序**（旧版 v1.1.24-28 的 folderRank/混排/上卷全部砍掉——那是"占着位置、其他目录升不上去"的根源）；文件夹顺序按创建顺序，无拖动排序
+- **宿主半（index.js）**：`emptyStore` 加 `folders`/`sessionFolders`；`normalizeStore` 清洗坏记录（悬空归属保留由渲染端过滤）；纯函数 `normalizeFolderName`（1-60 字）/`validateFolderCreate` 导出供测试；`POST /api/workspace-change/folders` 五分支 list/create/rename/delete/assign（assign 的 folderId 空串 = 移出）
+- **客户端半（client.js）**：状态 `folderData`/`folderCollapsed`（localStorage `dsh-workspace-change:folderCollapse:v1` 持久化）/`folderHeads`（folderId→头 DOM 幂等注入）；`renderFolders` 遍历 `[data-row-key^="workspace:"]` 行 → `wsRow.parentElement` 为区块 → `renderOneWorkspaceFolders` 注入头 + 写 order（文件夹头 900、组内会话 1000+，未归组会话 order auto 排最前）；折叠/工作区收起（`aria-expanded='false'`，v1.1.23 教训）→ 组内会话 display:none；文件夹头仿原生行外观（32px、12px 缩进、feather 文件夹图标、▾ 箭头、hover ✕）
+- **交互**：点击头折叠、双击名字内联改名（Enter/blur 提交、Esc 取消）、✕ 删除（只解散归属）、拖会话进头归组、拖回工作区头移出；拖放走 document 级事件委托（容器重建不丢监听）+ 自定义 MIME `application/x-wsc-folder-drop`（隔离原生 text/plain 排序）；dragstart 用模块级 `draggedSessionId` 变量（dragover 里 getData 不可靠）
+- **渲染纪律（防 v1.1.17/22 事故复发）**：观察器回调只进统一帧调度（`domHandlers` + `scheduleDom`）；所有 style 写入比对后写；文件夹头只 `block.appendChild` 注入，绝不移动原生行；容器临时 `display:flex;flex-direction:column` 由渲染函数每次重写（React 重渲染重置后由观察器补）；Node 离线测试加载 factory 不触发 document 监听（绑定在 apply() 内）
+- **自愈**：文件夹头被 React 重渲染清掉/会话行重建 → 全域观察器帧调度重渲染；会话快照订阅触发 order 重写；500ms×6 兜底定时器；卸载清理头 DOM + 样式 + 解订
+- **右键菜单**：工作区 target 贡献"新建文件夹"（order 102，icon key `workspace-change-folder`）；图标槽注册同步加 key
+- **测试**：新建 `test/folders.check.mjs` 20 项（名字清洗 6 + 新建校验 4 + 存储清洗 6 + 渲染纪律静态回归 4）；package/sort/host/folders 全套通过；node --check 双文件通过
+- **未验证项**：DSH 真机 UI 无法自动化验证（HOST_INPUT_DENIED/WCU_POLICY_DENIED 历史限制）——需用户重启后实测：右键建文件夹 → 拖会话 → 折叠/改名/删除 → 重启后折叠状态与分组保留
+- **版本**：1.1.60 → 1.1.61（双副本同步：仓库 + `profiles/desktop/node_modules`）
+
+## 虚拟文件夹不显示修复（2026-12-26，v1.1.62）
+
+- **现象**：用户实测右键"新建文件夹"成功（settings.json 落盘 3 个文件夹，createdAt 14:47-14:48），但侧栏看不到文件夹头
+- **根因 ①（主因）**：apply() 里 `folderApi('list')` 首拉发生在 `folderRenderCtx` 赋值之前——渲染守卫 `ctx === null` 静默返回，`folderRenderCtx` 永远停留在 null；此后每次 folderApi 写操作后的重渲染全部被同一守卫挡掉，文件夹头从未被 append。创建成功只是数据层，渲染层全灭
+- **根因 ②（潜伏）**：区块定位 `wsRow.parentElement` 直接当区块——若工作区行也外套 HoverCard span（v1.1.22 取证的会话行结构），文件夹头 append 进 span 内部不可见
+- **修复**：① apply() 先 `folderRenderCtx = ctx` 再首拉；② 区块定位改为从 wsRow.parentElement 向上找「同时包含 session: 行的祖先」；③ renderFolders 加 console.info 诊断（workspace 行数/画头区块数/文件夹数），定位不了再查
+- **教训**：插件里任何"异步拉取 → 依赖闭包变量渲染"的链路，闭包变量必须在拉取**之前**赋值（旧版 v1.1.19 用 renderFolders(folderRenderCtx) 参数传递躲开了这个坑，重建时改成闭包变量就踩回去了）
+- **验证**：folders/package/sort/host 全套通过；双副本同步（10 文件哈希一致）
+- **版本**：1.1.61 → 1.1.62（双副本同步：仓库 + `profiles/desktop/node_modules`）
+
+## 虚拟文件夹渲染排障取证（2026-12-26，v1.1.63）
+
+- **进展**：1.1.62 修复后用户实测仍不显示。**app.asar 源码取证**（临时解包脚本已清理）：`tree.ts` 确认 `group.key = workspace.workspaceId`（行选择器匹配无问题）；`Rows.tsx` 确认 workspace/session 行均外套 HoverCard（`GroupProjectRow` 有 createdAt 时包裹）；`WorkspaceBrowser.tsx` SessionTree 分支确认区块 = `div.groupSection`（内含工作区头 + `div[role=group]` 子工作区 + 会话行）；用户当前 `groupBy:"workspace-tree"`（rc.2 原生路径树模式）
+- **决定性诊断**：客户端 `reportDomDiag`（10 秒节流）POST 容器/行/区块取证到 `POST /api/workspace-change/dom-diag`，宿主 `dispatch` 落盘 `%TEMP%\dsh-workspace-change-dom-diag.log`（append-only）；上报点：apply 进入、容器缺失（列页面上所有 data-slot）、无 workspace 行（附侧栏 HTML 片段）、有文件夹但画头区块为 0（附首行 HTML）
+- **兜底**：容器选择器失效时 `wsContainer = document` 全页面找工作区行（slot 属性命名变化仍能渲染）
+- **待办**：用户重启后读 `%TEMP%\dsh-workspace-change-dom-diag.log` 定位真实失败点（行选择器失效 / 区块定位失败 / 渲染未执行 / 其他）
+- **版本**：1.1.62 → 1.1.63（双副本同步：仓库 + `profiles/desktop/node_modules`）
+
+## 首次拉取静默失败修复（2026-12-26，v1.1.64）
+
+- **诊断实证**：用户重启后 `%TEMP%\dsh-workspace-change-dom-diag.log` 只有一条 `apply-entered`——apply() 执行到了，但后续渲染诊断（container-missing / no-workspace-rows / folders-but-no-paint）一条都没有。唯一自洽解释：`folderApi('list')` 首次拉取 fetch 失败被 catch 静默吞掉，`folderData` 永远为空；且兜底重试定时器只调 renderFolders 不补拉——数据空就永远空，3 秒后停表
+- **修复**：① folderApi 成功/失败都 `reportDomDiag`（`folder-api-ok` 带 folders 计数 / `folder-api-fail` 带错误信息）；② 重试定时器数据为空时补拉 `folderApi('list')`（500ms×6）；③ renderFolders 每次调用上报全量快照（工作区行数/画头区块数/文件夹数/容器是否兜底 document）
+- **待办**：用户重启后读日志——若见 `folder-api-fail` 看错误（fetch 404/网络/解析）；若见 `folder-api-ok` + `render-folders` 快照则数据通、问题在渲染层；若仍只有 apply-entered 则 apply 后续代码没执行（异常被外层 catch 吞）
+- **版本**：1.1.63 → 1.1.64（双副本同步：仓库 + `profiles/desktop/node_modules`）
+
+## 渲染全通实证与 append 后回读取证（2026-12-26，v1.1.66）
+
+- **诊断日志实证（决定性）**：`render-folders` 快照显示「工作区行 48，画头区块 48，文件夹 9→14」且 `folder-api-ok` 记录创建成功——数据层、API 层、区块定位层全部正常，文件夹头就是不出现在用户视野。嫌疑收敛到三点：① 文件夹 workspaceId 与行 data-row-key 对不上（byWsFoldersOf 过滤后无头可画，日志的"画头区块"只证明区块定位成功不证明头被创建）；② append 后被宿主 React 重渲染清除；③ append 了但 hidden/CSS/位置异常
+- **新增取证**：`folder-unmatched`（文件夹归属对不上任何行时上报样本 id/workspaceId/name）；首个有文件夹的工作区 append 后回读——`head-present`（hidden、computed display、getBoundingClientRect 坐标、容器 display/flexDirection、子节点数）或 `head-missing-after-append`（append 调用后 DOM 里查不到头）；只报一次、跳过节流
+- **教训**：`painted` 计数只证明区块定位循环跑完，不证明文件夹头创建——诊断要贴着"用户可见性"取证（append 后回读 DOM），不能只报流程计数
+- **待办**：用户重启后读日志——`folder-unmatched` → workspaceId 口径不一致（右键 target vs 行 key）；`head-missing-after-append` → append 无效或被清；`head-present` + hidden=true → aria-expanded 误判；`head-present` + rect 异常 → 容器/滚动问题
+- **版本**：1.1.64 → 1.1.66（双副本同步：仓库 + `profiles/desktop/node_modules`）
+
+## 工作区设置支持修改文件夹路径（2026-12-26，v1.1.72）
+
+- **起因**：用户把 `D:\Programs\agent-skill\ViNote` 改名成 `ReelEcho`，工作区注册表仍存旧路径（title 已是 ReelEcho），侧栏显示旧路径、会话找不到目录；要求工作区设置里能改本工作区文件夹路径
+- **取证**：宿主 `dsh-workspace/src/entity.ts` 明确 `path`/`SessionHeader.cwd` 不可变且 `attachSession` 校验一致；`dsh-api-workspace-controller/src/commands.ts` 只有 `rename`（改 title）没有改 path 命令；`workspace.json` 是 `storage-json` 单文件域（global + tables.workspaces），会话日志是 `session.v4.jsonl.zstd` 拼接 zstd 帧（首帧首行 `{"type":"session",...,"cwd":...}`，有 checksum，目录键 `projectKey` 与宿主 `dsh-session-persistence-sqlite/src/paths.ts` 同规则）。因此改名后的修复必须同时改 workspace.json 的 path + 会话日志首帧 cwd + 会话存储目录，并重启 DSH 让宿主重新索引 header
+- **实现**：
+  - `client.js`：`WorkspaceEditForm` 新增「文件夹路径」输入框；保存时先 `api('save')` 写预设/权限/模型，再 `api('change-workspace-path', {workspaceId, path})`；成功后显示「路径已更新，请重启 DSH 让侧栏与新路径生效（已迁移 N 个会话）」；右键对话框 `onSave` 改为 async 透传错误，避免路径迁移报错被吞
+  - `index.js`：新增 `validateWorkspacePath`（绝对、存在、目录、无非法字符、未被其它工作区占用）、`scanZstdFrames`（与宿主一致的 zstd 帧边界扫描）、`projectKey`、`rewriteSessionHeaderCwd`（按原帧边界重压首帧，保留余下帧与校验和）、`relocateWorkspacePath` 与 `POST /api/workspace-change/change-workspace-path`；写 `*.wsc-backup-*` 备份与 `relocate-<wsId>-<stamp>.json` 标记，迁移插件 settings.json 的路径键
+- **测试**：host.check 新增 6 项（路径冲突/不存在/相对路径/合法通过/projectKey/zstd 首帧），sort.check 新增 4 项静态回归；隔离副本端到端模拟 workspace.json + zstd 日志头 + 会话目录全通过（changed=1, sessions=1, 新 header cwd 正确，旧目录清除）
+- **发布**：按铁律只同步本机 desktop profile 待用户实测，暂不发布 npm/GitHub（实测通过后再发）
+- **版本**：1.1.71 → 1.1.72
+
+## 路径冲突合并并删除原工作区（2026-12-26，v1.1.73）
+
+- **起因**：用户补充「碰到有重名的现象，被改名的工作区的所有会话合并到目标工作区里，并删除这个被改名的工作区」，例：`MakenoteMD` 改路径为 `SnapMD` 时，MakenoteMD 会话并入 SnapMD，MakenoteMD 工作区删除
+- **实现**：
+  - `index.js`：`validateWorkspacePath` 增 `allowConflict` 参数；新增 `findWorkspaceByPath`；`relocateWorkspacePath` 检测 `merge === true` 且目标路径已存在工作区时，会话日志首帧 cwd 改写为目标工作区 path、会话目录搬到目标 `projectKey` 目录，目标工作区 `sessionIds` 去重追加源会话，`tables.workspaces` 删除源记录、`global.workspaceIds` 删除源 id、`defaultWorkspaceId` 若指向源则改指目标，写备份与标记
+  - `client.js`：保存时若返回「already registered as workspace」则显示确认条（列出冲突提示与「确认合并并删除原工作区 / 取消」），确认后带 `merge: true` 重调；提示重启 DSH 生效
+- **测试**：host.check +3、sort.check +3；隔离副本端到端合并模拟通过（源会话日志 cwd 更新、目标会话列表含双方会话、源表项与排序项删除、旧会话目录清除）
+- **发布**：仅同步本机 desktop profile 待用户实测；版本 1.1.72 → 1.1.73

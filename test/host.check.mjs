@@ -7,7 +7,9 @@ import {
   mayApplyValue, idleArchiveCandidate, rewriteSessionReferences, summaryProjectionsOf,
   canOrganizeSession, hostSessionSnapshot,
   pickModelCatalogService,
+  validateWorkspacePath, findWorkspaceByPath, projectKey, scanZstdFrames,
 } from '../index.js';
+import { constants as zlibConstants, zstdCompressSync } from 'node:zlib';
 
 let failed = 0;
 function check(actual, expected, label) {
@@ -148,6 +150,27 @@ const emptyCtx = { get: () => undefined };
 check(typeof pickModelCatalogService(newCtx)?.catalog, 'function', '优先 modelController.catalog');
 check(typeof pickModelCatalogService(oldCtx)?.modelCatalog, 'function', '回退旧 sessionController.modelCatalog');
 check(pickModelCatalogService(emptyCtx), undefined, '两服务皆无返回 undefined');
+
+// —— 工作区路径迁移校验与会话目录键 ——
+const fs = await import('node:fs/promises');
+const { tmpdir } = await import('node:os');
+const tempRoot = (await fs.mkdtemp(`${tmpdir()}/wsc-relocate-`)).replace(/\//g, '\\');
+const oldDir = `${tempRoot}\\ViNote`;
+const newDir = `${tempRoot}\\ReelEcho`;
+await fs.mkdir(oldDir);
+await fs.mkdir(newDir);
+const registry = { list: () => [{ id: 'w1', path: oldDir }, { id: 'w2', path: newDir }] };
+check(await validateWorkspacePath(newDir, registry, 'w1').then(() => 'ok', (e) => e.code), 'path/conflict', '目标路径已被其它工作区占用拒绝');
+check(await validateWorkspacePath(`${tempRoot}/missing`, registry, 'w1').then(() => 'ok', (e) => e.code), 'path/not-found', '目标目录不存在拒绝');
+check(await validateWorkspacePath('relative/dir', registry, 'w1').then(() => 'ok', (e) => e.code), 'bad-request', '相对路径拒绝');
+check(await validateWorkspacePath(`${tempRoot}/ReelEcho`, { list: () => [{ id: 'w1', path: oldDir }] }, 'w1'), newDir, '合法目标目录通过');
+check(projectKey('D:\\Programs\\agent-skill\\ViNote'), '--D-Programs-agent-skill-ViNote--', '会话目录键与宿主一致');
+const zstdFrame = zstdCompressSync('{"type":"session"}\n', { params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 } });
+check(scanZstdFrames(Buffer.concat([zstdFrame, zstdFrame])), { start: 0, end: zstdFrame.length }, '正确定位拼接 zstd 首帧');
+check(findWorkspaceByPath(registry, newDir, 'w1')?.id, 'w2', '按路径定位冲突目标工作区');
+check(findWorkspaceByPath(registry, newDir, 'w2'), undefined, '排除自身后不误判冲突');
+check(await validateWorkspacePath(newDir, registry, 'w1', true), newDir, '合并模式允许目标路径已存在目录');
+await fs.rm(tempRoot, { recursive: true, force: true });
 
 if (failed > 0) process.exit(1);
 console.log('宿主半离线检查全部通过');

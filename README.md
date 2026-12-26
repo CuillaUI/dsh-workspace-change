@@ -45,6 +45,8 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 - 该工作区新建的空白会话自动继承全部默认值；会话内显式选择永远优先
 - **模型载入按钮**：模型选择器选 provider 后点"载入"，实时拉取该 provider 当前可用模型（绕过宿主目录的惰性载入）
 - **保存即生效**：保存工作区模型后，该工作区下所有已打开会话立即切换到新模型
+- **修改文件夹路径**：在「编辑工作区」表单里直接改「文件夹路径」（例如磁盘目录改名 ViNote → ReelEcho 后），保存时同步迁移该工作区的会话日志与会话目录并保留全部历史；成功后重启 DSH 让侧栏与新路径生效
+- **路径重名合并**：若新路径已属于另一个工作区（如 MakenoteMD → SnapMD），确认后把本工作区全部会话并入目标工作区并删除本工作区，重启 DSH 生效
 
 ### 设置入口
 
@@ -66,6 +68,13 @@ DSH（DeepSeek Harness）工作区统一设置插件：**一个插件管完整�
 - 侧栏顶部「全局面板」导航区（任务工作台/插件/自动化任务/定时任务/运行中任务/待处理/上下文洞察/代码评审/技能中心/Purge/更多……每个插件都把自己的导航入口塞进这里）支持一键折叠：列表最前注入「收起导航」开关
 - 折叠后整块导航隐藏（开关保留），纵向空间还给工作区列表；折叠状态重启保持（localStorage 键 `dsh-workspace-change:navCollapse:v1`）
 - 开关被宿主重渲染清掉时自动重注入，插件卸载时清理按钮与样式
+
+### 虚拟文件夹（会话收纳）
+
+- 工作区里**右键工作区行** → "**新建文件夹**"：纯虚拟文件夹（不落盘、不注册工作区），会话的磁盘目录与 cwd 全程不变
+- **把早期会话拖进文件夹头**即收纳归组；**拖回工作区头**即移出；文件夹头**点击折叠**（收纳的会话隐藏，工作区目录立刻变短）、**双击名字改名**、悬停 **✕ 删除**（会话回到未归组）
+- 文件夹内会话沉到该工作区最新会话之后（order 重排，纯显示层）；折叠状态重启保持（localStorage 键 `dsh-workspace-change:folderCollapse:v1`）
+- 文件夹头外观与原生行一致；工作区收起时文件夹头跟随隐藏；文件夹被宿主重渲染清掉时自动重注入
 
 ### 工作区目录徽章
 
@@ -108,10 +117,10 @@ dsh plugin --profile web add github:CuillaUI/dsh-workspace-change
 
 | 文件 | 职责 |
 |------|------|
-| `index.js` | 宿主半：JSON 存储（内存缓存 + 串行原子落盘）、`/api/workspace-change/*` 路由（catalog/save/load-models/move-session/organize/favorites/hidden-workspaces/orphans/cache-rebuild/open-path）、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、模型目录取 `modelController.catalog()`（兼容旧 `sessionController.modelCatalog()`）、保存后已开会话切模型、归档批次/孤儿检测/缓存重建 |
-| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、最近对话模块、侧栏导航折叠开关（属性驱动 CSS，localStorage 持久化）、settings.section 单一设置页（工作区设置 / 会话归档两页签）、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、收藏星标、工作区路径徽章 |
+| `index.js` | 宿主半：JSON 存储（内存缓存 + 串行原子落盘）、`/api/workspace-change/*` 路由（catalog/save/change-workspace-path/load-models/move-session/organize/favorites/hidden-workspaces/orphans/folders/cache-rebuild/open-path）、工作区文件夹路径迁移与重名合并（改写 workspace.json path + 会话日志首帧 cwd + 会话目录键）、`agent/created` 继承（preset/权限经公共 setter，模型经 Agent 级请求覆盖 + `model/selection` 事件）、模型目录取 `modelController.catalog()`（兼容旧 `sessionController.modelCatalog()`）、保存后已开会话切模型、归档批次/孤儿检测/缓存重建 |
+| `client.js` | 客户端半：工作区活跃度排序（含磁盘路径活跃度上卷，输入驱动）、最近对话模块、侧栏导航折叠开关（属性驱动 CSS，localStorage 持久化）、虚拟文件夹（会话收纳：文件夹头注入 + order 重排 + 折叠/改名/删除/拖放归组）、settings.section 单一设置页（工作区设置 / 会话归档两页签）、contextMenus 菜单贡献 + contextMenu.icon 图标、shell.overlay 自绘对话框、收藏星标、工作区路径徽章 |
 | `cordis.patch.yml` | bundle patch（profile 插件树插入） |
-| `test/` | 离线检查（工作区排序、宿主半、包元数据） |
+| `test/` | 离线检查（工作区排序、宿主半、包元数据、虚拟文件夹顺序） |
 
 设计原则：只走公开 service 命令与 slot 契约（`ctx.workspaces`、`ctx.sessions`、`ctx.slots`、`ctx.contextMenus`、`ctx.llm.listModels`、`ctx.modelController`、`agentPresets`、`permissionPresets`），全部服务防御式取用；会话日志保持权威，插件只写标准事件。
 
